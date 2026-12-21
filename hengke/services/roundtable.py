@@ -53,27 +53,42 @@ def summarize_disagreement(opinions: list[Opinion]) -> str:
 
 # ---------------------------------------------------------------- 各方发言
 def _wyckoff_speaker(ind: IndicatorSnapshot, wyckoff: WyckoffView, name: str) -> Opinion:
-    """威科夫派：只谈结构与量价，不谈估值。"""
+    """威科夫派：只谈事件序列与量价，不谈估值，也不谈均线。
+
+    威科夫的判据是"区间位置 + 量能 + 收盘位置"三件事，
+    所以这里每条论述都挂在具体事件（SC/AR/ST/Test/SOS）上，
+    而不是"站上某条均线"——那是别的流派的话。
+    """
+    events = wyckoff.events
+    sequence = " → ".join(event.code for event in events) or "无清晰序列"
     points = [
-        f"当前结构判定为「{wyckoff.phase}」：{wyckoff.phase_detail}。",
-        f"下方支撑 {wyckoff.support:,.2f}，上方阻力 {wyckoff.resistance:,.2f}，"
-        f"价格处在 60 日箱体的 {ind.position_in_mid_range * 100:.0f}% 位置。",
-        f"量比 {ind.volume_ratio:.2f}："
-        + ("放量说明有资金参与，突破才可信。" if ind.volume_ratio >= 1.2 else "量能不济，任何反弹都要打折看待。"),
-        "图上已标出关键点："
-        + "、".join(mark.label for mark in wyckoff.marks)
-        + "。每个点对应的价格事实，在「图表解读」里逐条列出。",
+        f"事件序列：{sequence}。当前判定「{wyckoff.phase}」——{wyckoff.phase_detail}",
+        f"交易区间 {wyckoff.range_lower:,.2f}（SC 低点）~ {wyckoff.range_upper:,.2f}（AR 高点），"
+        f"现价 {ind.close:,.2f} 在区间 {(ind.close - wyckoff.range_lower) / (wyckoff.range_upper - wyckoff.range_lower) * 100:.0f}% 位置；"
+        f"最近一次测试低点 {wyckoff.support:,.2f} 是回踩的观察位。",
+        "量能看两件事：一是突破必须放量（今日 "
+        f"{ind.volume_ratio:.2f} 倍，门槛 {1.2:.1f} 倍）；"
+        "二是回踩必须缩量（缩量说明没人再卖，放量说明还有供应）。",
+        "序列里还缺："
+        + ("；".join(wyckoff.missing_events) if wyckoff.missing_events else "无，序列完整"),
         f"结构结论怎么用：{wyckoff.action_implication}",
     ]
+    if events:
+        last_event = events[-1]
+        points.insert(
+            3,
+            f"最近一个事件：{last_event.code}（{last_event.name}，{last_event.date}，"
+            f"{last_event.price:,.2f}，量能 {last_event.volume_ratio:.2f} 倍，{last_event.status}）。",
+        )
     one_liner = (
-        "结构没走完之前，仓位只能试探，不能重锤。"
-        if wyckoff.bias == "偏空"
-        else "结构尚可，等回踩支撑不破再加，比追高安全。"
+        "序列没走完，就只有试探仓；SOS 不放量，任何突破都不算数。"
+        if wyckoff.phase_code != "Phase D"
+        else "SOS 之后等 LPS：回踩不破上沿才是第二笔，追高等于替别人抬轿。"
     )
     return Opinion(
         persona="威科夫（量价结构）",
-        framework="吸筹—上涨—派发—下跌四阶段 + 量价配合",
-        stance="偏空" if wyckoff.bias == "偏空" else ("偏多" if wyckoff.bias == "偏多" else "中性"),
+        framework="事件序列 SC→AR→ST→Spring/Test→SOS→LPS + 努力与结果",
+        stance="偏空" if wyckoff.bias == "偏空" else ("偏多" if "偏多" in wyckoff.bias else "中性"),
         points=points,
         one_liner=one_liner,
     )

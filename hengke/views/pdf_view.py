@@ -80,6 +80,7 @@ def render_pdf(report: DailyReport, output_path: Path) -> Path:
     story += _section_kpi(report, styles)
     story += _section_chart(report, styles)
     story += _section_wyckoff(report, styles)
+    story += _section_events(report, styles)
     story += _section_chart_notes(report, styles)
     story += _section_roundtable(report, styles)
     story += _section_actions(report, styles)
@@ -171,7 +172,9 @@ def _section_kpi(report: DailyReport, s: dict) -> list:
         ["浮动盈亏", f"{pnl:+.1f}%", "MA20 偏离", fmt_pct(ind.ma_deviation.get(20, 0.0))],
         ["ATR(14)", f"{fmt_price(ind.atr)}（{ind.atr_pct:.2f}%）", "RSI(14)", f"{ind.rsi:.1f}"],
         ["量比", f"{ind.volume_ratio:.2f}", "250日分位", f"{ind.percentile_long * 100:.0f}%"],
-        ["距250日高点", fmt_pct(ind.drawdown_from_long_high), "60日箱体", f"{ind.low_mid:,.0f} ~ {ind.high_mid:,.0f}"],
+        ["距250日高点", fmt_pct(ind.drawdown_from_long_high),
+         "交易区间（SC–AR）",
+         f"{report.wyckoff.range_lower:,.0f} ~ {report.wyckoff.range_upper:,.0f}"],
     ]
     data = [
         [
@@ -216,11 +219,11 @@ def _section_chart(report: DailyReport, s: dict) -> list:
     drawing = wyckoff_chart.render_reportlab(geometry, width=width, height=height)
 
     return [
-        _p("二、威科夫结构图（近 120 个交易日）", s["h2"]),
+        _p("二、威科夫结构图（近 90 个交易日）", s["h2"]),
         drawing,
         _p(
-            "K 线红涨绿跌；蓝线 MA20、橙线 MA60；灰色虚线框为 60 日箱体；"
-            "绿虚线支撑、红虚线阻力；①②③…为关键事件点，逐条解释见下一节。",
+            "K 线红涨绿跌；灰色虚线框为交易区间（下沿 = SC 抛售高潮最低价，上沿 = AR 自动反弹最高价）；"
+            "绿虚线为回踩支撑，红虚线为区间上沿；①②③…为威科夫事件节点。本图不叠加均线。",
             s["small"],
         ),
     ]
@@ -236,29 +239,77 @@ def _section_wyckoff(report: DailyReport, s: dict) -> list:
     items += [_p(f"· {evidence}", s["bullet"]) for evidence in wyckoff.evidence]
     items.append(
         _p(
-            f"关键支撑 <b>{wyckoff.support:,.2f}</b>　|　关键阻力 <b>{wyckoff.resistance:,.2f}</b>　|　"
-            f"当前倾向 <b>{wyckoff.bias}</b>",
+            f"区间下沿 <b>{wyckoff.range_lower:,.2f}</b>　|　区间上沿 <b>{wyckoff.range_upper:,.2f}</b>　|　"
+            f"回踩支撑 <b>{wyckoff.support:,.2f}</b>　|　当前倾向 <b>{wyckoff.bias}</b>",
             s["body"],
         )
     )
     return items
 
 
+def _section_events(report: DailyReport, s: dict) -> list:
+    """事件表：威科夫判定链条上每个节点的日期、价格、量能、状态，逐条可复核。"""
+    wyckoff = report.wyckoff
+    data = [[
+        _p("<b>事件</b>", s["cell"]),
+        _p("<b>日期</b>", s["cell"]),
+        _p("<b>价格</b>", s["cell"]),
+        _p("<b>量能</b>", s["cell"]),
+        _p("<b>状态</b>", s["cell"]),
+        _p("<b>含义 / 要确认什么</b>", s["cell"]),
+    ]]
+    for event in wyckoff.events:
+        cell = (
+            f"<b>{event.code}</b> {event.name}<br/>{event.meaning}"
+            + (f"<br/><font color='#6b7280'>要确认：{event.observation}</font>" if event.observation else "")
+        )
+        data.append([
+            _p(f"<b>{event.code}</b><br/><font size=7 color='#6b7280'>{event.name}</font>", s["cell"]),
+            _p(event.date, s["cell"]),
+            _p(f"{event.price:,.2f}", s["cell"]),
+            _p(f"{event.volume_ratio:.2f}×", s["cell"]),
+            _p(event.status, s["cell"]),
+            _p(cell, s["cell"]),
+        ])
+
+    missing = "；".join(wyckoff.missing_events) if wyckoff.missing_events else "序列完整"
+    watch = "".join(f"<br/>· {item}" for item in wyckoff.next_watch)
+    return [
+        _p("四、威科夫事件表（序列逐条可复核）", s["h2"]),
+        Table(
+            data,
+            colWidths=[20 * mm, 24 * mm, 19 * mm, 14 * mm, 20 * mm, 81 * mm],
+            style=TableStyle(
+                [
+                    ("GRID", (0, 0), (-1, -1), 0.4, LINE),
+                    ("BACKGROUND", (0, 0), (-1, 0), CARD_BG),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ]
+            ),
+        ),
+        Spacer(1, 5),
+        _p(f"<b>序列里还缺：</b>{missing}", s["body"]),
+        _p(f"<b>下一步只盯这几件事：</b>{watch}", s["body"]),
+    ]
+
+
 def _section_chart_notes(report: DailyReport, s: dict) -> list:
     """图表解读：图上的每一根线、每一个圈码都对应一段可复核的价格事实。"""
     wyckoff = report.wyckoff
     items = [
-        _p("四、图表解读：图上的每一根线在说什么", s["h2"]),
+        _p("五、图表解读：图上的每一根线在说什么", s["h2"]),
         _p("<b>（一）结构与划线</b>", s["body"]),
     ]
     items += [_p(f"· {note}", s["bullet"]) for note in wyckoff.chart_notes]
 
-    items.append(_p("<b>（二）量能</b>", s["body"]))
+    items.append(_p("<b>（二）量能（努力与结果）</b>", s["body"]))
     items += [_p(f"· {note}", s["bullet"]) for note in wyckoff.volume_notes]
 
     items.append(_p("<b>（三）标记点图例</b>", s["body"]))
     for mark in wyckoff.marks:
-        items.append(_p(f"<b>{mark.label}</b>　{mark.date}　{mark.note}", s["bullet"]))
+        items.append(_p(f"<b>{mark.number} {mark.label}</b>　{mark.date}　{mark.note}", s["bullet"]))
 
     items.append(
         Spacer(1, 4)
@@ -302,7 +353,7 @@ def _section_roundtable(report: DailyReport, s: dict) -> list:
             _p(body, s["cell"]),
         ])
     return [
-        _p("五、圆桌会议（框架模拟，非真实机构观点）", s["h2"]),
+        _p("六、圆桌会议（框架模拟，非真实机构观点）", s["h2"]),
         Table(
             data,
             colWidths=[34 * mm, 14 * mm, 128 * mm],
@@ -320,7 +371,7 @@ def _section_roundtable(report: DailyReport, s: dict) -> list:
 
 
 def _section_actions(report: DailyReport, s: dict) -> list:
-    items = [_p("六、今天怎么做", s["h2"])]
+    items = [_p("七、今天怎么做", s["h2"])]
     items += [_p(f"{index}. {action}", s["body"]) for index, action in enumerate(report.plan.today_actions, 1)]
     return items
 
@@ -340,7 +391,7 @@ def _section_scenarios(report: DailyReport, s: dict) -> list:
             _p(scenario.detail, s["cell"]),
         ])
     return [
-        _p("七、三种走势的应对", s["h2"]),
+        _p("八、三种走势的应对", s["h2"]),
         Table(
             data,
             colWidths=[18 * mm, 46 * mm, 34 * mm, 78 * mm],
@@ -374,7 +425,7 @@ def _section_tranches(report: DailyReport, s: dict) -> list:
             _p(tranche.condition, s["cell"]),
         ])
     return [
-        _p("八、补仓档位表", s["h2"]),
+        _p("九、补仓档位表", s["h2"]),
         Table(
             data,
             colWidths=[18 * mm, 24 * mm, 20 * mm, 22 * mm, 92 * mm],
@@ -406,7 +457,7 @@ def _section_changes(report: DailyReport, s: dict) -> list:
             _p(change.note, s["cell"]),
         ])
     return [
-        _p("九、与上一份方案的对比（偏移解释）", s["h2"]),
+        _p("十、与上一份方案的对比（偏移解释）", s["h2"]),
         Table(
             data,
             colWidths=[22 * mm, 40 * mm, 40 * mm, 74 * mm],
@@ -424,10 +475,10 @@ def _section_changes(report: DailyReport, s: dict) -> list:
 
 
 def _section_watch(report: DailyReport, s: dict) -> list:
-    items = [_p("十、需要持续关注", s["h2"])]
+    items = [_p("十一、需要持续关注", s["h2"])]
     items += [_p(f"· {item}", s["bullet"]) for item in report.plan.watch_items]
     items.append(Spacer(1, 4))
-    items.append(_p("十一、风险控制", s["h2"]))
+    items.append(_p("十二、风险控制", s["h2"]))
     items += [_p(f"· {item}", s["bullet"]) for item in report.plan.risk_notes]
     return items
 
@@ -460,7 +511,7 @@ def _section_satellite(report: DailyReport, s: dict) -> list:
         _p(fmt_pct(satellite.drawdown_from_high), s["cell"]),
     ]]
     return [
-        _p("十二、观察标的对比", s["h2"]),
+        _p("十三、观察标的对比", s["h2"]),
         Table(
             data,
             colWidths=[46 * mm, 30 * mm, 30 * mm, 34 * mm, 36 * mm],
@@ -486,7 +537,7 @@ def _section_footer(report: DailyReport, s: dict) -> list:
     """
     items: list = []
     if report.quality_issues:
-        items.append(_p("十三、数据校验", s["h2"]))
+        items.append(_p("十四、数据校验", s["h2"]))
         items += [_p(f"· {issue}", s["bullet"]) for issue in report.quality_issues]
     return items
 

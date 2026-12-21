@@ -41,6 +41,8 @@ def build_headline(
         core = "结构仍偏弱，今天以观望和挂单为主，不抢反弹"
     elif wyckoff.bias == "偏多":
         core = "结构转好，可按档小步加，但不追高"
+    elif wyckoff.bias == "中性偏多":
+        core = "区间吸筹、测试低点抬高，等放量收复上沿再追，回踩不破可小步加"
     else:
         core = "多空僵持，维持底仓，等方向明朗再动"
 

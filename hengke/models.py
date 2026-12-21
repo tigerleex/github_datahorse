@@ -160,27 +160,60 @@ class Opinion:
 
 @dataclass
 class ChartMark:
-    """威科夫图上要标出来的一个点（低点、假破、突破、当前……）。"""
+    """威科夫图上要标出来的一个点（SC、AR、ST、Spring、SOS、现价……）。"""
 
     date: str
     price: float
-    label: str               # 图上的短标签，如 "③ 突破"
-    kind: str                # low / high / spring / breakout / now
+    label: str               # 图上的短标签，如 "SC 3,367"
+    kind: str                # sc / ar / st / spring / test / sos / sos_pending / lps / sow / now
+    number: str = ""         # 圈码，如 "①"；图上画在标记圆点里
     note: str = ""           # 给图例用的解释
 
 
 @dataclass
+class WyckoffEvent:
+    """威科夫事件序列中的一个事件。
+
+    威科夫方法不是看均线，而是看"价格与成交量在交易区间里做了什么动作"。
+    标准吸筹序列是 PS → SC → AR → ST →（Spring/Test）→ SOS → LPS；
+    派发序列是 PSY → BC → AR → ST →（UT/UTAD）→ SOW → LPSY。
+    本程序只识别能够用日线量价客观量化的事件，识别不到的就写进 missing_events，
+    交给报告里的"下一步看什么"。
+    """
+
+    code: str                # SC / AR / ST / Spring / Test / SOS / LPS / UT / SOW
+    name: str                # 中文名，如"抛售高潮"
+    date: str
+    price: float             # 该事件的代表价（SC 取最低价、AR 取最高价、SOS 取收盘）
+    volume_ratio: float      # 当日量 ÷ 20 日均量
+    phase: str               # 该事件在威科夫阶段中的位置，如 "Phase A"
+    status: str              # 已成立 / 待确认 / 已失效
+    meaning: str             # 这个动作为什么重要
+    observation: str = ""    # 之后需要看到什么才算数
+
+
+@dataclass
 class WyckoffView:
-    """威科夫结构判定结果。"""
+    """威科夫结构判定结果（事件序列版）。
+
+    判定链条：先识别事件（SC/AR/ST/Spring/SOS…），再由"已完成到哪个事件"
+    推出阶段（Phase A~E），最后由"缺哪一环"推出下一步该盯什么价、什么量。
+    """
 
     phase: str               # 吸筹 / 上升 / 派发 / 下跌 / 过渡
     phase_detail: str
+    phase_code: str = ""     # Phase A / Phase B / Phase C / Phase D / Phase E
     evidence: list[str] = field(default_factory=list)
     support: float = 0.0
     resistance: float = 0.0
     bias: str = "中性"
 
-    # ---- 图上要画的结构（箱体 + 标记点）
+    # ---- 事件序列（按时间排序，已成立的才进 events）
+    events: list[WyckoffEvent] = field(default_factory=list)
+    missing_events: list[str] = field(default_factory=list)   # 序列里还缺哪一环
+    next_watch: list[str] = field(default_factory=list)       # 下一步该盯的价格/量能条件
+
+    # ---- 图上要画的结构（交易区间 + 标记点）
     range_upper: float = 0.0
     range_lower: float = 0.0
     range_start: str = ""

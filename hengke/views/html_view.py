@@ -28,7 +28,7 @@ def render_html(report: DailyReport) -> str:
     kpis = [
         ("最新收盘", fmt_price(ind.close), fmt_pct(ind.pct_chg), change_class),
         ("成本线（推算）", fmt_price(cost), f"浮亏 {pnl:+.1f}%", "down" if pnl < 0 else "up"),
-        ("MA20 偏离", fmt_pct(ind.ma_deviation.get(20, 0.0)), f"MA20 {fmt_price(ind.ma.get(20, 0))}", ""),
+        ("MA20 偏离", fmt_pct(ind.ma_deviation.get(20, 0.0)), f"MA20 {fmt_price(ind.ma.get(20, 0))}（趋势参考，非威科夫指标）", ""),
         ("ATR(14)", fmt_price(ind.atr), f"日均波动 {ind.atr_pct:.2f}%", ""),
         ("RSI(14)", f"{ind.rsi:.1f}", _rsi_word(ind.rsi), ""),
         ("量比", f"{ind.volume_ratio:.2f}", _volume_word(ind.volume_ratio), ""),
@@ -109,12 +109,28 @@ def render_html(report: DailyReport) -> str:
     chart_notes_html = "".join(f"<li>{escape(n)}</li>" for n in wyckoff.chart_notes)
     volume_notes_html = "".join(f"<li>{escape(n)}</li>" for n in wyckoff.volume_notes)
     marks_html = "".join(
-        f"""<div class="mark-row"><span class="mark-badge k-{escape(m.kind)}">{escape(m.label.split(' ')[0])}</span>
-        <div><strong>{escape(m.label.split(' ', 1)[-1])}</strong>　
+        f"""<div class="mark-row"><span class="mark-badge k-{escape(m.kind)}">{escape(m.number)}</span>
+        <div><strong>{escape(m.label)}</strong>　
         <span class="mark-date">{escape(m.date)}</span>
         <div class="mark-note">{escape(m.note)}</div></div></div>"""
         for m in wyckoff.marks
     )
+
+    # ---- 事件表：每个威科夫事件一行，日期/价格/量能/状态/含义都能复核
+    event_rows = "".join(
+        f"""<tr><td><strong>{escape(event.code)}</strong><br>
+        <span style="color:#8a8f99;font-size:12px;">{escape(event.name)}</span></td>
+        <td>{escape(event.date)}</td>
+        <td class="num">{event.price:,.2f}</td>
+        <td class="num">{event.volume_ratio:.2f}×</td>
+        <td>{escape(event.status)}</td>
+        <td class="note-cell">{escape(event.meaning)}
+        {f"<br><span style='color:#8a8f99;'>要确认：{escape(event.observation)}</span>" if event.observation else ""}</td></tr>"""
+        for event in wyckoff.events
+    ) or "<tr><td colspan='6'>窗口内没有识别到清晰事件。</td></tr>"
+
+    missing_html = "".join(f"<li>{escape(item)}</li>" for item in wyckoff.missing_events) or "<li>序列完整。</li>"
+    next_watch_html = "".join(f"<li>{escape(item)}</li>" for item in wyckoff.next_watch)
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -171,10 +187,15 @@ def render_html(report: DailyReport) -> str:
   .mark-badge {{ flex:none; width:24px; height:24px; border-radius:50%; display:flex;
                  align-items:center; justify-content:center; font-size:12px;
                  border:1px solid #4a7dff; color:#9fb4ff; }}
-  .mark-badge.k-low {{ border-color:{constants.COLOR_DOWN}; color:{constants.COLOR_DOWN}; }}
-  .mark-badge.k-high {{ border-color:{constants.COLOR_UP}; color:{constants.COLOR_UP}; }}
-  .mark-badge.k-spring {{ border-color:#f0a63c; color:#f0a63c; }}
-  .mark-badge.k-breakout {{ border-color:#b57bff; color:#b57bff; }}
+  .mark-badge.k-sc {{ border-color:{constants.COLOR_DOWN}; color:{constants.COLOR_DOWN}; }}
+  .mark-badge.k-spring {{ border-color:{constants.COLOR_DOWN}; color:{constants.COLOR_DOWN}; }}
+  .mark-badge.k-ar {{ border-color:{constants.COLOR_UP}; color:{constants.COLOR_UP}; }}
+  .mark-badge.k-sos {{ border-color:{constants.COLOR_UP}; color:{constants.COLOR_UP}; }}
+  .mark-badge.k-sow {{ border-color:#e0773c; color:#e0773c; }}
+  .mark-badge.k-st, .mark-badge.k-test, .mark-badge.k-lps {{
+    border-color:#8f7bff; color:#8f7bff; }}
+  .mark-badge.k-sos_pending {{ border-color:#f0a63c; color:#f0a63c; }}
+  .note-cell {{ color:#aeb4c0; font-size:13px; }}
   .mark-date {{ color:#6f747f; font-size:12px; }}
   .mark-note {{ color:#aeb4c0; font-size:13px; margin-top:2px; }}
   .implication {{ margin-top:16px; padding:14px 16px; background:#1a1f2b; border:1px solid #2a3140;
@@ -208,10 +229,11 @@ def render_html(report: DailyReport) -> str:
   <h2>关键指标</h2>
   <div class="grid">{kpi_html}</div>
 
-  <h2>威科夫结构图（近 120 个交易日）</h2>
+  <h2>威科夫结构图（近 90 个交易日）</h2>
   <div class="card" style="padding:10px;">{chart_svg}</div>
-  <div class="caption">K 线红涨绿跌；蓝线 MA20、橙线 MA60；灰色虚线框为 60 日箱体；
-  绿虚线支撑、红虚线阻力；①②③… 为关键事件点，逐条解释见下。</div>
+  <div class="caption">K 线红涨绿跌；灰色虚线框为交易区间（起点 = SC 抛售高潮，上沿 = AR 自动反弹最高价）；
+  绿虚线为 ST 二次测试低点（回踩确认位，也是证伪线），红虚线为区间上沿；①②③… 为威科夫事件节点，逐条解释见下。
+  本图不叠加均线——威科夫不靠均线判断。</div>
 
   <h2>威科夫结构判定</h2>
   <div class="card">
@@ -219,17 +241,32 @@ def render_html(report: DailyReport) -> str:
     <div style="color:#8a8f99;margin-bottom:10px;">{escape(wyckoff.phase_detail)}</div>
     <ul>{evidence_html}</ul>
     <div style="margin-top:10px;color:#aeb4c0;">
-      关键支撑 <strong>{wyckoff.support:,.2f}</strong>　·　
-      关键阻力 <strong>{wyckoff.resistance:,.2f}</strong>　·　
+      区间下沿 <strong>{wyckoff.range_lower:,.2f}</strong>　·　
+      区间上沿 <strong>{wyckoff.range_upper:,.2f}</strong>　·　
+      回踩支撑 <strong>{wyckoff.support:,.2f}</strong>　·　
       当前倾向 <strong>{escape(wyckoff.bias)}</strong>
     </div>
+  </div>
+
+  <h2>威科夫事件表（序列逐条可复核）</h2>
+  <table>
+    <tr><th style="width:9%">事件</th><th style="width:11%">日期</th>
+        <th style="width:11%">价格</th><th style="width:9%">量能</th>
+        <th style="width:12%">状态</th><th>含义与要确认的动作</th></tr>
+    {event_rows}
+  </table>
+  <div class="card" style="margin-top:14px;">
+    <div class="sub-title">序列里还缺哪一环</div>
+    <ul>{missing_html}</ul>
+    <div class="sub-title">下一步只盯这几件事</div>
+    <ul>{next_watch_html}</ul>
   </div>
 
   <h2>图表解读：图上的每一根线在说什么</h2>
   <div class="card">
     <div class="sub-title">一、结构与划线</div>
     <ul>{chart_notes_html}</ul>
-    <div class="sub-title">二、量能</div>
+    <div class="sub-title">二、量能（努力与结果）</div>
     <ul>{volume_notes_html}</ul>
     <div class="sub-title">三、标记点图例</div>
     {marks_html}

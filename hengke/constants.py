@@ -58,6 +58,22 @@ VOLUME_SLOW = 20                   # 量比分母窗口
 VOLUME_SHRINK = 0.80               # 量比低于此值视为"缩量"
 VOLUME_EXPAND = 1.30               # 量比高于此值视为"放量"
 
+# ---------------------------------------------------------------- 威科夫事件参数
+# 威科夫方法看的是"事件序列"（PS/SC/AR/ST/Spring/SOS/LPS），不是均线。
+# 下面这些阈值只用来把事件从日线量价里客观地找出来，全部可调：
+WYCKOFF_WINDOW = 120               # 扫描窗口（交易日），够覆盖一轮"下跌—吸筹—突破"
+WYCKOFF_SC_DROP_PCT = -2.0         # 抛售高潮（SC）单日最小跌幅
+WYCKOFF_SC_VOLUME = 1.00           # SC 当日量能下限（÷20日均量），至少不能缩量
+WYCKOFF_ST_TOLERANCE = 0.05        # 二次测试（ST）允许在 SC 低点上方多少（5% 以内算回到同一区域）
+WYCKOFF_TEST_VOLUME = 0.80         # 缩量测试（Test / No Supply）的量能上限
+WYCKOFF_SOS_VOLUME = 1.20          # 强势信号（SOS）突破时要求的量能
+WYCKOFF_SOS_BUFFER = 0.002         # 突破 AR 高点多少算有效（0.2%）
+WYCKOFF_SOS_PENDING_GAP = 0.02     # 距 AR 高点 2% 以内算"SOS 待确认"
+WYCKOFF_SPRING_BUFFER = 0.005      # Spring 收回的容差（收盘回到前低上方 0.5% 内也算勉强收回）
+
+# 是否在图上叠加均线：默认关闭。均线不属于威科夫工具箱，只作为个人参考的可选叠加。
+CHART_SHOW_MA = False
+
 # ---------------------------------------------------------------- 补仓计划
 # 以"最新收盘价"为基准向下取档，跌到触发价才动手；权重合计 1.0
 TRANCHE_DROP_RATIOS: tuple[float, ...] = (-0.08, -0.16, -0.26, -0.36)

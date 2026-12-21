@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from .. import constants
 from ..models import Bar, IndicatorSnapshot, WyckoffView
 from ..services.indicators import simple_moving_average
 
@@ -46,18 +47,23 @@ def build_chart_geometry(
     ind: IndicatorSnapshot,
     wyckoff: WyckoffView,
     *,
-    window: int = 120,
+    window: int = 90,
 ) -> dict:
     """算出图上所有图元的坐标（1000×520 逻辑坐标系，y 轴向下）。"""
     subset = bars[-window:]
     if len(subset) < 5:
         return {}
 
-    closes_all = [bar.close for bar in bars]
-    ma20_all = simple_moving_average(closes_all, 20)
-    ma60_all = simple_moving_average(closes_all, 60)
-    ma20 = ma20_all[-len(subset):]
-    ma60 = ma60_all[-len(subset):]
+    # ---- 均线：默认不画。威科夫的图形语言是"区间 + 量 + 事件节点"，
+    # 均线不属于这套工具箱；需要时可打开 constants.CHART_SHOW_MA 作为个人参考叠加。
+    if constants.CHART_SHOW_MA:
+        closes_all = [bar.close for bar in bars]
+        ma20_all = simple_moving_average(closes_all, 20)
+        ma60_all = simple_moving_average(closes_all, 60)
+        ma20 = ma20_all[-len(subset):]
+        ma60 = ma60_all[-len(subset):]
+    else:
+        ma20, ma60 = [], []
 
     highs = [bar.high for bar in subset]
     lows = [bar.low for bar in subset]
@@ -107,9 +113,16 @@ def build_chart_geometry(
             if value is not None
         ]
 
-    # ---- 箱体
+    # ---- 交易区间：从 SC（区间下沿的起点）画到最后一根，而不是铺满整张图，
+    # 否则会误导成"整张图都在同一个箱体里"。
+    box_left_index = 0
+    if wyckoff.range_start:
+        for index, bar in enumerate(subset):
+            if bar.date == wyckoff.range_start:
+                box_left_index = index
+                break
     box = {
-        "x0": plot_left,
+        "x0": to_x(box_left_index),
         "x1": plot_right,
         "y_top": to_y(wyckoff.range_upper or price_max),
         "y_bottom": to_y(wyckoff.range_lower or price_min),
@@ -130,7 +143,7 @@ def build_chart_geometry(
             {
                 "y": to_y(wyckoff.resistance),
                 "color": COLOR_UP,
-                "label": f"阻力 {wyckoff.resistance:,.0f}",
+                "label": f"上沿 {wyckoff.resistance:,.0f}",
             }
         )
 
@@ -143,14 +156,13 @@ def build_chart_geometry(
             continue
         x = to_x(index)
         y = to_y(mark.price)
-        number, _, text = mark.label.partition(" ")
-        # 图面空间有限：现价与突破点的价格在 KPI/图例里都有，图上只留动作名，
-        # 避免右端好几组数字互相压住。
+        number = mark.number
+        text = mark.label
+        # 图面空间有限：价格在图例与 KPI 里都有，右侧几组数字容易互相压住，
+        # 所以"现价"只留动作名。
         if mark.kind == "now":
             text = "现价"
-        elif mark.kind == "breakout":
-            text = "站上 MA20"
-        above = mark.kind in ("high", "breakout", "now")
+        above = mark.kind in ("ar", "sow", "sos", "sos_pending", "now")
         raw_marks.append(
             {
                 "x": x,
@@ -168,10 +180,10 @@ def build_chart_geometry(
     for mark in sorted(raw_marks, key=lambda item: item["x"]):
         left_side = mark["x"] >= WIDTH * 0.60
         width_est = len(mark["text"]) * 7.0 + 16
-        label_x = mark["x"] - 13 if left_side else mark["x"] + 13
+        label_x = mark["x"] - 26 if left_side else mark["x"] + 13
         x0 = label_x - width_est if left_side else label_x
         x1 = label_x if left_side else label_x + width_est
-        step = -16 if mark["above"] else 16
+        step = -18 if mark["above"] else 18
         guard = 0
         while guard < 12 and any(
             abs(mark["label_y"] - prev_y) < 13 and not (x1 < prev_x0 - 4 or x0 > prev_x1 + 4)
@@ -201,10 +213,13 @@ def build_chart_geometry(
             }
         )
 
-    # ---- 网格与刻度
+    # ---- 网格与刻度（跳过与关键水平线重合的刻度，避免右侧标签打架）
     grid_lines = []
+    avoid = [value for value in (wyckoff.support, wyckoff.resistance) if value]
     for ratio in (0.0, 0.25, 0.5, 0.75, 1.0):
         price = price_max - span * ratio
+        if any(abs(price - value) < span * 0.02 for value in avoid):
+            continue
         grid_lines.append(
             {"y": to_y(price), "label": f"{price:,.0f}"}
         )
@@ -267,8 +282,8 @@ def render_svg(geometry: dict, *, background: str | None = None, font: str = "Mi
         f" stroke-width='1' stroke-dasharray='6 5' opacity='0.75'/>"
     )
     add(
-        f"<text x='{box['x0'] + 6}' y='{box['y_top'] - 6:.1f}' fill='{COLOR_BOX}' font-size='11'"
-        f" font-family='{font}'>60 日箱体</text>"
+        f"<text x='{box['x0'] + 6}' y='{box['y_top'] + 13:.1f}' fill='{COLOR_BOX}' font-size='10'"
+        f" opacity='0.85' font-family='{font}'>交易区间 TR</text>"
     )
 
     # 成交量柱
@@ -517,12 +532,14 @@ def _shorten(text: str, limit: int = 13) -> str:
 
 
 def _mark_color(kind: str) -> str:
-    if kind == "spring":
+    """事件配色：弱势/低点用绿、强势/高点用红，测试类用紫，现价用白。
+
+    威科夫的图上不该出现"均线颜色"，所以这里只按事件性质取色。
+    """
+    if kind in ("sc", "spring", "st", "test", "lps"):
+        return COLOR_DOWN if kind in ("sc", "spring") else "#8f7bff"
+    if kind in ("ar", "sos", "sow"):
+        return COLOR_UP if kind in ("ar", "sos") else "#e0773c"
+    if kind == "sos_pending":
         return "#f0a63c"
-    if kind == "high":
-        return COLOR_UP
-    if kind == "low":
-        return COLOR_DOWN
-    if kind == "breakout":
-        return "#b57bff"
     return "#e6e8ee"

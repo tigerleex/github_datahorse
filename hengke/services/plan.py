@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from .. import constants
-from ..models import IndicatorSnapshot, Plan, Position, Scenario, Tranche, WyckoffView
+from ..models import IndicatorSnapshot, Opinion, Plan, Position, Scenario, Tranche, WyckoffView
 
 
 def build_plan(
@@ -18,17 +18,39 @@ def build_plan(
     wyckoff: WyckoffView,
     *,
     instrument_name: str = "恒生科技指数",
+    opinions: list[Opinion] | None = None,
 ) -> Plan:
-    """生成补仓档位、情景应对和今日动作。"""
+    """生成补仓档位、情景应对和今日动作。
+
+    ``opinions`` 是圆桌结论。旧版只把它当文字展示，计划完全不看；
+    这里至少让它影响两件事：今日动作的措辞、风险提示里的分歧说明。
+    """
     tranches = _build_tranches(ind)
     scenarios = _build_scenarios(ind, wyckoff)
+    consensus = _consensus_note(opinions)
     return Plan(
         tranches=tranches,
         scenarios=scenarios,
-        today_actions=_today_actions(ind, wyckoff, position, tranches),
+        today_actions=_today_actions(ind, wyckoff, position, tranches, consensus),
         watch_items=_watch_items(ind, wyckoff),
-        risk_notes=_risk_notes(ind, position, instrument_name),
+        risk_notes=_risk_notes(ind, position, instrument_name) + ([consensus] if consensus else []),
     )
+
+
+def _consensus_note(opinions: list[Opinion] | None) -> str:
+    """把五方立场压成一句"分歧在哪"。"""
+    if not opinions:
+        return ""
+    bullish = [item.persona for item in opinions if item.stance == "偏多"]
+    bearish = [item.persona for item in opinions if item.stance == "偏空"]
+    if not bullish and not bearish:
+        return "圆桌五方均无明确方向（中性），说明当下最合理的动作是小步、分批、留有余地。"
+    parts = []
+    if bullish:
+        parts.append(f"偏多：{('、'.join(bullish))}")
+    if bearish:
+        parts.append(f"偏空：{('、'.join(bearish))}")
+    return "圆桌分歧——" + "；".join(parts) + "。分歧越大，越应该按档位执行而不是押方向。"
 
 
 def build_headline(
@@ -36,7 +58,7 @@ def build_headline(
 ) -> str:
     """报告顶部的一句话结论。"""
     pnl = position.floating_pnl(ind.close)
-    nearest = _nearest_tranche(ind, plan.tranches)
+    nearest = nearest_tranche(ind, plan.tranches)
     if wyckoff.bias == "偏空":
         core = "结构仍偏弱，今天以观望和挂单为主，不抢反弹"
     elif wyckoff.bias == "偏多":
@@ -88,10 +110,19 @@ def _build_tranches(ind: IndicatorSnapshot) -> list[Tranche]:
     return tranches
 
 
-def _nearest_tranche(ind: IndicatorSnapshot, tranches: list[Tranche]) -> Tranche | None:
-    """离现价最近的、位于下方的档位。"""
+def nearest_tranche(ind: IndicatorSnapshot, tranches: list[Tranche]) -> Tranche | None:
+    """离现价最近的、位于下方的档位（即"下一个会触发的档"）。
+
+    必须是"最高的那个下方档"，不是循环里最后覆盖到的那个：
+    档位按跌幅从 -8% 排到 -36%，循环覆盖会一路选到最远、最难触发的一档，
+    微信摘要因此长期显示错误的价位。
+    """
     below = [t for t in tranches if t.trigger_price < ind.close and t.label != "突破档"]
     return max(below, key=lambda t: t.trigger_price) if below else None
+
+
+# 兼容旧名（外部若仍有引用不至于崩）
+_nearest_tranche = nearest_tranche
 
 
 # ---------------------------------------------------------------- 情景
@@ -104,7 +135,7 @@ def _build_scenarios(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> list[Scena
         condition=f"有效跌破支撑 {support:,.0f}（收盘价低于支撑 1% 以上，且量比 > 1）",
         action="按档执行，不提前、不加倍",
         detail=(
-            f"跌破后等价格进入第一档 {ind.close * 0.92:,.0f} 再动手，投入补仓资金的 "
+            f"跌破后等价格进入第一档 {ind.close * (1 + constants.TRANCHE_DROP_RATIOS[0]):,.0f} 再动手，投入补仓资金的 "
             f"{constants.TRANCHE_WEIGHTS[0] * 100:.0f}%；若单日跌幅超过 {ind.atr_pct * 2:.0f}%，"
             "当天不买，等次日缩量止跌再买。"
         ),
@@ -133,17 +164,27 @@ def _build_scenarios(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> list[Scena
 
 # ---------------------------------------------------------------- 今日动作
 def _today_actions(
-    ind: IndicatorSnapshot, wyckoff: WyckoffView, position: Position, tranches: list[Tranche]
+    ind: IndicatorSnapshot,
+    wyckoff: WyckoffView,
+    position: Position,
+    tranches: list[Tranche],
+    consensus: str = "",
 ) -> list[str]:
     actions: list[str] = []
-    nearest = _nearest_tranche(ind, tranches)
+    nearest = nearest_tranche(ind, tranches)
 
     if wyckoff.bias == "偏空":
-        actions.append("今天不主动买，只挂单：把第一档的触发价提前写好，跌到才动。")
+        actions.append(
+            f"今天不主动买，只挂单：区间下沿 {wyckoff.range_lower:,.0f} 已被跌破，"
+            "先等收盘重新站回区间内，再谈补仓。"
+        )
     elif wyckoff.bias == "偏多":
         actions.append("可以按最小单位试探性加一点，剩余资金等回踩确认后再用。")
     else:
-        actions.append("今天按兵不动，盯住支撑与 MA20 这两个价位，谁先破就按对应情景执行。")
+        actions.append(
+            f"今天按兵不动，盯住 {wyckoff.support:,.0f}（支撑）与 {wyckoff.resistance:,.0f}"
+            "（区间上沿）这两个价位，谁先被有效突破就按对应情景执行。"
+        )
 
     if nearest:
         distance = (nearest.trigger_price - ind.close) / ind.close * 100
@@ -154,20 +195,35 @@ def _today_actions(
             )
 
     actions.append(
-        f"无论涨跌，今天都不做'一次性满仓'的决定——你还有三年时间，不需要在一天里解决所有问题。"
+        "无论涨跌，今天都不做'一次性满仓'的决定——你还有三年时间，不需要在一天里解决所有问题。"
     )
+    if consensus:
+        # 圆桌有分歧时，把"别押方向"这句话直接放进当天的动作里，而不是只留在观点区
+        actions.append("参考圆桌分歧：" + consensus.split("——")[-1].strip("。") + "。")
     return actions
 
 
 # ---------------------------------------------------------------- 关注与风险
 def _watch_items(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> list[str]:
-    return [
-        f"MA20（{ind.ma.get(20, 0):,.0f}）的得失：站上是短期转强，跌破是继续磨底。",
-        f"前低 {wyckoff.support:,.0f} 是否被有效跌破：这是判断'补仓'还是'止损'的分水岭。",
-        "成交量能否在反弹时放大：缩量反弹通常只是技术性修复。",
-        "南向资金与美元流动性：港股定价的两大外部变量，影响估值修复的速度。",
-        "权重股（互联网平台、硬件、新能源车）的业绩与指引：决定指数盈利端的弹性。",
+    """持续关注清单。顺序即优先级：威科夫价位在前，均线只作为"另一套框架"的参考。"""
+    items = [
+        f"区间上沿 {wyckoff.resistance:,.0f}：放量收上去才是 SOS，缩量上去一律当假突破。",
+        f"支撑 {wyckoff.support:,.0f}：这是 ST/Test 的低点，跌破它等于吸筹假设被否掉。",
+        "反弹时的量能是否放大：缩量反弹只是修复，放量上攻才是需求进场。",
     ]
+    ma20 = ind.ma.get(20)
+    if ma20:
+        items.append(
+            f"MA20（{ma20:,.0f}）：属于 CIS / 趋势跟踪的参照，不是威科夫指标，"
+            "只用来判断短期成本重心，不参与结构定性。"
+        )
+    items.extend(
+        [
+            "南向资金与美元流动性：港股定价的两大外部变量，影响估值修复的速度。",
+            "权重股（互联网平台、硬件、新能源车）的业绩与指引：决定指数盈利端的弹性。",
+        ]
+    )
+    return items
 
 
 def _risk_notes(ind: IndicatorSnapshot, position: Position, name: str) -> list[str]:

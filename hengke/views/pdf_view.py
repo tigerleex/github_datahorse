@@ -13,8 +13,6 @@ from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     KeepTogether,
     PageBreak,
@@ -28,9 +26,11 @@ from reportlab.platypus import (
 from .. import constants
 from ..models import DailyReport
 from ..utils import fmt_pct, fmt_price
+from . import fonts as font_registry
 
-FONT_NAME = "MSYH"
-FONT_BOLD = "MSYH-Bold"
+# 实际字体名在 render_pdf 时由 font_registry.ensure_fonts() 决定（可能是黑体/Noto/Helvetica），
+# 这里只是默认值，避免模块级引用时报 NameError。
+FONT_NAME, FONT_BOLD = font_registry.FONT_NAME, font_registry.FONT_BOLD
 
 # 配色（与网页版保持一致，便于对照阅读）
 ACCENT = colors.HexColor("#2f5bd0")
@@ -42,25 +42,12 @@ UP = colors.HexColor("#c0392b")
 DOWN = colors.HexColor("#1e8449")
 
 
-def _register_fonts() -> None:
-    """注册中文字体；失败则退回黑体，再失败交给 reportlab 默认字体（会乱码，但至少能生成）。"""
-    candidates = [
-        ("C:/Windows/Fonts/msyh.ttc", 0, "C:/Windows/Fonts/msyhbd.ttc", 0),
-        ("C:/Windows/Fonts/simhei.ttf", 0, "C:/Windows/Fonts/simhei.ttf", 0),
-        ("C:/Windows/Fonts/simsun.ttc", 0, "C:/Windows/Fonts/simsun.ttc", 0),
-    ]
-    for normal_path, normal_index, bold_path, bold_index in candidates:
-        try:
-            pdfmetrics.registerFont(TTFont(FONT_NAME, normal_path, subfontIndex=normal_index))
-            pdfmetrics.registerFont(TTFont(FONT_BOLD, bold_path, subfontIndex=bold_index))
-            return
-        except Exception:                   # noqa: BLE001 - 换下一个字体继续试
-            continue
-
-
 def render_pdf(report: DailyReport, output_path: Path) -> Path:
     """生成 PDF 并返回路径。"""
-    _register_fonts()
+    global FONT_NAME, FONT_BOLD
+    # 字体名的唯一来源：注册失败会返回 Helvetica（并已打警告），
+    # 这样样式引用的一定是"真正注册过"的名字，而不是写死的 MSYH。
+    FONT_NAME, FONT_BOLD = font_registry.ensure_fonts()
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     doc = SimpleDocTemplate(
@@ -136,7 +123,7 @@ def _section_header(report: DailyReport, s: dict) -> list:
         _p(f"{report.instrument.name} · 持仓跟踪日报", s["title"]),
         _p(
             f"数据截止 {report.report_date}（收盘）　|　生成时间 {report.generated_at}　|　"
-            f"计价 {report.instrument.currency}　|　数据源：腾讯日K + 新浪实时快照",
+            f"计价 {report.instrument.currency}　|　数据源：{report.data_source or '腾讯日K'}",
             s["meta"],
         ),
         Spacer(1, 6),

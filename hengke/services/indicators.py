@@ -10,8 +10,14 @@ from .. import constants
 from ..models import Bar, IndicatorSnapshot
 
 
-def compute_indicators(bars: list[Bar]) -> IndicatorSnapshot:
-    """计算完整的指标快照。bars 需按日期升序。"""
+def compute_indicators(
+    bars: list[Bar], *, excluded_turnover_dates: set[str] | None = None
+) -> IndicatorSnapshot:
+    """计算完整的指标快照。bars 需按日期升序。
+
+    ``excluded_turnover_dates``：成交数据异常、不能进入量比计算的日期
+    （由质量层给出）。不传时退回"只在本窗口内自检"。
+    """
     if len(bars) < 2:
         raise ValueError("K线数量不足，无法计算指标")
 
@@ -51,7 +57,7 @@ def compute_indicators(bars: list[Bar]) -> IndicatorSnapshot:
         atr=atr_value,
         atr_pct=atr_value / last.close * 100 if last.close else 0.0,
         rsi=relative_strength_index(closes, constants.RSI_WINDOW),
-        volume_ratio=volume_ratio(bars),
+        volume_ratio=volume_ratio(bars, excluded_dates=excluded_turnover_dates),
         high_short=high_short,
         low_short=low_short,
         high_mid=high_mid,
@@ -114,22 +120,47 @@ def relative_strength_index(closes: list[float], window: int) -> float:
         avg_gain = (avg_gain * (window - 1) + max(delta, 0.0)) / window
         avg_loss = (avg_loss * (window - 1) + max(-delta, 0.0)) / window
 
+    if avg_loss == 0 and avg_gain == 0:
+        # 横盘（所有涨跌幅为 0）：RS 是 0/0，没有方向。
+        # 旧版这里返回 100，会把"没波动"误报成"极度超买"，进而影响情景判断。
+        return 50.0
     if avg_loss == 0:
-        return 100.0
+        return 100.0                     # 单边上涨， Wilder 定义下的极限值
     rs = avg_gain / avg_loss
     return 100 - 100 / (1 + rs)
 
 
-def volume_ratio(bars: list[Bar]) -> float:
+def volume_ratio(bars: list[Bar], *, excluded_dates: set[str] | None = None) -> float:
     """量比 = 近5日均量 / 近20日均量。
 
     用比值而不是绝对量，是为了规避不同市场成交量单位不一致的问题。
+    成交数据异常的日子会被剔除（质量层给出的 ``abnormal_turnover_dates``），
+    否则"某天成交额只剩千分之一"会直接把量比压出一个假的缩量信号。
     """
     if len(bars) < constants.VOLUME_SLOW:
         return 1.0
-    fast = sum(b.turnover_raw for b in bars[-constants.VOLUME_FAST :]) / constants.VOLUME_FAST
-    slow = sum(b.turnover_raw for b in bars[-constants.VOLUME_SLOW :]) / constants.VOLUME_SLOW
+    fast_window = bars[-constants.VOLUME_FAST :]
+    slow_window = bars[-constants.VOLUME_SLOW :]
+    fast = _mean_turnover(fast_window, excluded_dates)
+    slow = _mean_turnover(slow_window, excluded_dates)
     return fast / slow if slow else 1.0
+
+
+def _mean_turnover(bars: list[Bar], excluded_dates: set[str] | None) -> float:
+    """窗口内有效成交量的均值；剔除质量层标记为异常的日期。"""
+    if excluded_dates is None:
+        # 延迟导入：quality 依赖 models，模块级导入会形成循环
+        from .quality import abnormal_turnover_dates
+
+        excluded_dates = abnormal_turnover_dates(bars, lookback=len(bars))
+    values = [
+        bar.turnover_raw
+        for bar in bars
+        if bar.date not in excluded_dates and bar.turnover_raw > 0
+    ]
+    if not values:
+        return 0.0
+    return sum(values) / len(values)
 
 
 def percentile_rank(values: list[float], target: float) -> float:

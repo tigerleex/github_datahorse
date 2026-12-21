@@ -19,23 +19,41 @@ from . import constants
 
 # ---------------------------------------------------------------- 日志
 def setup_logging(verbose: bool = False) -> logging.Logger:
-    """控制台 + 文件双输出。定时任务运行时靠日志文件排查问题。"""
+    """控制台 + 文件双输出。定时任务运行时靠日志文件排查问题。
+
+    必须在程序入口调用一次。重复调用不会重复加 handler，但会**更新日志级别**
+    ——旧版遇到已有 handler 就直接 return，导致各模块 import 期的默认配置
+    把 ``--verbose`` 永久锁死，参数形同虚设。
+    """
     constants.LOG_DIR.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("hengke")
-    if logger.handlers:                     # 避免重复添加处理器
-        return logger
-
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)
+
+    if logger.handlers:                     # 已配置过：只更新级别即可
+        return logger
 
     console = logging.StreamHandler()
     console.setFormatter(logging.Formatter(constants.LOG_FORMAT, constants.LOG_DATE_FORMAT))
     logger.addHandler(console)
 
-    log_file = constants.LOG_DIR / f"run_{datetime.now():%Y%m}.log"
+    # 单一日志文件策略：data/logs/daily.log（按月切分的 run_YYYYMM.log 已废弃）
+    log_file = constants.LOG_DIR / "daily.log"
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setFormatter(logging.Formatter(constants.LOG_FORMAT, constants.LOG_DATE_FORMAT))
     logger.addHandler(file_handler)
     return logger
+
+
+def mask_secret(text: str, keep: int = 4) -> str:
+    """把日志里的 webhook key / 授权码 / 密码抹掉，只留首尾几位。
+
+    定时任务日志会被长期保存，完整的 key 落盘等于把推送权限写在文件里。
+    """
+    if not text:
+        return text
+    if len(text) <= keep * 2:
+        return "*" * len(text)
+    return f"{text[:keep]}{'*' * (len(text) - keep * 2)}{text[-keep:]}"
 
 
 # ---------------------------------------------------------------- JSON 读写

@@ -7,14 +7,17 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
 from ..delivery import mailer, wechat
 from ..models import DailyReport
-from ..utils import fmt_pct, fmt_price, setup_logging
+from ..services.plan import nearest_tranche
+from ..utils import fmt_pct, fmt_price, now_str, read_json, write_json
 
-logger = setup_logging()
+# 只取 logger：日志由 main 统一配置（否则这里的默认配置会吃掉 --verbose）
+logger = logging.getLogger("hengke")
 
 
 def deliver(
@@ -49,6 +52,55 @@ def deliver(
     logger.info("微信：%s", wechat_result)
     results.append("微信：" + wechat_result)
 
+    mark_delivered(report)
+    return results
+
+
+# ---------------------------------------------------------------- 去重 / 告警
+def _delivery_state_path(key: str) -> Path:
+    return constants.STATE_DIR / f"{key}_delivery.json"
+
+
+def should_deliver(report: DailyReport, *, force: bool = False) -> tuple[bool, str]:
+    """今天是否还需要投递。
+
+    用途：法定节假日时定时任务照样会触发，抓回来的最后一根K线仍是上一个交易日，
+    如果不做去重，会在假期每天推一份一模一样的报告。只比较"报告日期"，
+    不比较自然日，所以不需要维护港股交易日历。
+    """
+    if force:
+        return True, "强制投递"
+    path = _delivery_state_path(report.instrument.key)
+    state = read_json(path, default={}) or {}
+    if state.get("last_report_date") == report.report_date:
+        return False, f"{report.report_date} 的日报已投递过，跳过（--force 可强制重发）"
+    return True, ""
+
+
+def mark_delivered(report: DailyReport) -> None:
+    path = _delivery_state_path(report.instrument.key)
+    write_json(
+        path,
+        {
+            "last_report_date": report.report_date,
+            "delivered_at": now_str(),
+            "headline": report.headline,
+        },
+    )
+
+
+def deliver_alert(settings: dict[str, Any], *, title: str, message: str) -> list[str]:
+    """异常告警：数据不可用、质量阻断、运行失败时用。
+
+    定时任务没人盯着，"静默失败"比"报错"危害大得多：
+    连续三天没收到报告却以为程序在跑，是最坏的情况。
+    """
+    results: list[str] = []
+    wechat_result = wechat.push_summary(
+        settings.get("wechat", {}), title=title, content=message
+    )
+    logger.warning("告警微信：%s", wechat_result)
+    results.append("告警微信：" + wechat_result)
     return results
 
 
@@ -86,10 +138,9 @@ def _build_wechat_markdown(report: DailyReport) -> str:
     ind = report.indicators
     pnl = report.position.floating_pnl(ind.close)
     actions = "\n".join(f"- {action}" for action in report.plan.today_actions[:2])
-    nearest = None
-    for tranche in report.plan.tranches:
-        if tranche.label != "突破档" and tranche.trigger_price < ind.close:
-            nearest = tranche
+    # 复用计划层的选档逻辑：这里必须显示"下一个会触发的档"，
+    # 旧版用循环覆盖，档位按跌幅从 -8% 排到 -36%，结果永远显示最远、最难触发的那一档。
+    nearest = nearest_tranche(ind, report.plan.tranches)
     level_line = (
         f"最近补仓档：{nearest.label} {nearest.trigger_price:,.0f}（{nearest.drop_pct:+.1f}%）"
         if nearest

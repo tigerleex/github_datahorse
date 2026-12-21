@@ -24,30 +24,39 @@
 ```
 github_datahorse/
 ├─ hengke/                      # 主包
-│  ├─ constants.py              # 全局常量：路径、标的、指标参数、档位、免责声明
+│  ├─ constants.py              # 全局常量：路径、标的、指标参数、档位、质量阈值、免责声明
+│  ├─ config.py                 # 配置读取与校验（settings.json 唯一入口，字段写错直接报错）
 │  ├─ models.py                 # 数据模型（M）：Instrument/Bar/IndicatorSnapshot/Plan/DailyReport…
-│  ├─ utils.py                  # 基础设施：日志、原子写 JSON、带重试的 HTTP、格式化
+│  ├─ utils.py                  # 基础设施：日志、原子写 JSON、带重试的 HTTP、密钥脱敏、格式化
 │  ├─ services/                 # 业务逻辑：只算数，不排版
-│  │  ├─ data_provider.py       # 取数：腾讯日K + 新浪快照，JSON 缓存 + 降级
-│  │  ├─ indicators.py          # SMA / ATR / RSI / 量比 / 分位 / 连续涨跌
-│  │  ├─ wyckoff.py             # 六条规则判定威科夫阶段 + 关键位
+│  │  ├─ data_provider.py       # 取数：腾讯日K + 新浪快照，JSON 缓存（带 schema/复权口径）+ 限时降级
+│  │  ├─ indicators.py          # SMA / ATR / RSI / 量比（剔除异常成交日）/ 分位 / 连续涨跌
+│  │  ├─ wyckoff_events.py      # 威科夫事件识别：SOW/SC/AR/ST/Spring/Test/SOS/LPS + 确认日
+│  │  ├─ wyckoff.py             # 把事件序列翻译成阶段、关键位、图表标注与操作含义
 │  │  ├─ roundtable.py          # 五方发言 + 分歧归纳
-│  │  ├─ plan.py                # 档位、情景、今日动作、关注、风险
+│  │  ├─ plan.py                # 档位、情景、今日动作、关注、风险（会读圆桌结论）
 │  │  ├─ diff.py                # 与上一份方案对比（快照存 data/state）
-│  │  └─ quality.py             # 数据质量校验
+│  │  └─ quality.py             # 数据体检闸门：OK / WARN / BLOCK
+│  ├─ backtest/                 # 回测：逐日 point-in-time 回放 + 绩效指标 + 基准对比
+│  │  ├─ engine.py              # 档位补仓 + 结构离场，只用确认过的信号
+│  │  ├─ metrics.py             # 累计/年化/最大回撤/夏普/Calmar/胜率
+│  │  └─ __main__.py            # python -m hengke.backtest
 │  ├─ views/                    # 展示（V）：只读模型，不计算
 │  │  ├─ html_view.py           # 自包含深色网页版
 │  │  ├─ pdf_view.py            # reportlab 排版的 A4 PDF（邮件附件）
-│  │  ├─ svg_chart.py           # 纯 SVG 走势图（无第三方依赖）
+│  │  ├─ wyckoff_chart.py       # 威科夫结构图（SVG + PDF 共用几何）
+│  │  ├─ fonts.py               # 中文字体注册（唯一实现，返回真实可用字体名）
+│  │  ├─ svg_chart.py           # 早期纯 SVG 走势图（保留，非主线）
 │  │  ├─ console_view.py        # 终端摘要
 │  │  └─ indicators_helper.py   # 视图层复用的轻量转发
 │  ├─ delivery/                 # 投递
 │  │  ├─ mailer.py              # SMTP 发信 + PDF 附件
 │  │  └─ wechat.py              # Server酱 / PushPlus / 企业微信机器人
 │  ├─ controllers/              # 控制（C）
-│  │  ├─ report_controller.py   # 取数→指标→分析→渲染 的流水线
-│  │  └─ delivery_controller.py # 决定发什么、发几个渠道、收集结果
+│  │  ├─ report_controller.py   # 取数→体检→指标→分析→渲染 的流水线
+│  │  └─ delivery_controller.py # 去重、发送、失败告警
 │  └─ main.py                   # 命令行入口
+├─ tests/                       # pytest：质量闸门 / 指标边界 / 配置校验 / 偏空分支 / 回测无前视
 ├─ config/
 │  ├─ settings.example.json     # 配置模板（可提交）
 │  └─ settings.json             # 你的真实配置（已在 .gitignore，不会上传）
@@ -102,12 +111,42 @@ python -m hengke.main --no-deliver      # 只生成，不发信
 python -m hengke.main --refresh         # 忽略缓存，强制重新下载
 python -m hengke.main --symbols chinext # 单独生成创业板指报告
 python -m hengke.main --open            # 生成后自动打开网页版
+python -m hengke.main --force-deliver   # 同一交易日已发过也再发一次
 ```
 
 生成物：
 - `data\html\hstech_YYYY-MM-DD.html`（网页版，双击即开）
 - `data\reports\hstech_YYYY-MM-DD.pdf`（邮件附件）
 - 同目录下另有 `*_latest.*` 指向最新一份
+
+> 同一交易日默认只投递一次（`data\state\{key}_delivery.json` 记录），
+> 所以法定节假日即使定时任务照常触发，也不会重复推送同一份报告。
+
+## 回测
+
+```powershell
+python -m hengke.backtest --bars 900            # 约三年历史，含买入持有/按月定投对比
+python -m hengke.backtest --bars 900 --stop-loss -0.15
+```
+
+输出 `data\backtest\{key}_backtest_YYYY-MM-DD.md`（含交易流水）与 `.json`（可复算）。
+
+回测的三条硬纪律：只用当日及之前的数据、只用过了 `confirm_date` 的信号、成交按收盘价+双边成本。
+近期结果（2023-11 → 2026-12）：
+
+| 口径 | 累计 | 年化 | 最大回撤 | 夏普 |
+|---|---:|---:|---:|---:|
+| 策略（档位补仓+结构离场） | +16.4% | +5.0% | -18.0% | 0.38 |
+| 买入持有 | -11.1% | -3.7% | -49.4% | 0.06 |
+| 按月定投 | -1.6% | -0.5% | -49.4% | 0.14 |
+
+> 样本只有约三年、且是"单边下跌后修复"的一段行情，**不能外推**。
+
+## 测试
+
+```powershell
+python -m pytest -q          # 22 项：质量闸门、RSI/量比边界、配置校验、偏空分支、回测无前视
+```
 
 ## 定时任务
 
@@ -119,10 +158,10 @@ powershell -ExecutionPolicy Bypass -File .\register_task.ps1
 注册后每周一至周五 09:00 自动运行，日志追加到 `data\logs\daily.log`。
 要求电脑开机且已登录（笔记本休眠时错过的，会在下次开机补跑）。
 
-> **注意**：任务计划里调用的是 `powershell.exe -File scripts\run_daily.ps1`，
-> 脚本内部写死了真实解释器 `C:\Users\万容\AppData\Local\Programs\Python\Python313\python.exe`。
-> 因为本机 PATH 里还有别的 `python`（没有装 reportlab），直接用 `python` 会报
-> `ModuleNotFoundError: No module named 'reportlab'`。换电脑时改 `run_daily.ps1` 里这一行即可。
+> **注意**：脚本不再写死个人安装路径，按 `.venv\Scripts\python.exe` → `py -3` → `python` 的顺序找解释器。
+> 想彻底避免"PATH 里的 python 没装依赖"，建议在项目里建虚拟环境：
+> `py -3 -m venv .venv` 然后 `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`。
+> 脚本还带单实例锁（`data\logs\run.lock`），手动触发与定时触发撞车时第二个会直接退出。
 
 手动验证：
 
@@ -135,7 +174,11 @@ Get-Content ..\data\logs\daily.log -Tail 30
 
 - 日K：腾讯 `web.ifzq.gtimg.cn/.../kline`，返回字段顺序是 **开、收、高、低、量/额**（非标准 OHLC）。
 - 实时快照：新浪 `hq.sinajs.cn`（必须带 `Referer: https://finance.sina.com.cn`）。
-- 缓存：`data\cache\{key}_daily.json`，默认 12 小时有效；联网失败时自动降级用旧缓存并在报告"数据校验"里提示。
+- 缓存：`data\cache\{key}_daily.json`，默认 12 小时有效（`report.cache_ttl_hours` 可改）。
+  缓存里带 `schema_version` 和 `adjustment`，口径变了会自动作废旧缓存，避免"新公式读旧数据"。
+- 降级上限：断网时最多用陈旧 10 天（`CACHE_MAX_STALE_DAYS`）的缓存；再旧就报错并告警，不硬着头皮出报告。
+- 数据体检：新鲜度、OHLC 自洽、成交异常、单日暴涨暴跌、数据缺口。
+  结论分三级——`OK` 正常出报告；`WARN` 照出但页眉标注"数据存疑"；`BLOCK` 不出建议，只留异常说明并发微信告警。
 - 东方财富接口在本机不可用（连接被拒），代码里没有使用。
 
 ## 扩展新标的

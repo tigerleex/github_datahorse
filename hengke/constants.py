@@ -70,6 +70,7 @@ WYCKOFF_SOS_VOLUME = 1.20          # 强势信号（SOS）突破时要求的量�
 WYCKOFF_SOS_BUFFER = 0.002         # 突破 AR 高点多少算有效（0.2%）
 WYCKOFF_SOS_PENDING_GAP = 0.02     # 距 AR 高点 2% 以内算"SOS 待确认"
 WYCKOFF_SPRING_BUFFER = 0.005      # Spring 收回的容差（收盘回到前低上方 0.5% 内也算勉强收回）
+WYCKOFF_BREAK_BUFFER = 0.005       # 收盘跌破区间下沿多少算"有效破位"（0.5%）；破位即否定吸筹假设
 
 # 是否在图上叠加均线：默认关闭。均线不属于威科夫工具箱，只作为个人参考的可选叠加。
 CHART_SHOW_MA = False
@@ -89,6 +90,13 @@ HTTP_TIMEOUT = 20                  # 单次请求超时（秒）
 HTTP_RETRY = 3                     # 失败重试次数
 CACHE_TTL_HOURS = 12               # 缓存有效期：超过则重新下载
 HISTORY_BARS = 320                 # 首次下载多少根日K（够算 250 日均线）
+CACHE_MAX_STALE_DAYS = 10           # 断网降级时，缓存最多允许陈旧多少自然日；超过则不再降级
+
+# ---------------------------------------------------------------- 数据质量
+QUALITY_BLOCK_STALE_DAYS = 10       # 最新K线陈旧超过该天数 → 阻断（不出操作建议）
+QUALITY_WARN_STALE_DAYS = 4         # 陈旧超过该天数 → 告警（提示可能未更新）
+QUALITY_MAX_DAILY_JUMP_PCT = 12.0   # 单日涨跌幅超过该值视为可疑数据
+QUALITY_MIN_BARS = 250              # 少于该根数，长期分位等指标可信度下降
 
 # ---------------------------------------------------------------- 展示
 COLOR_UP = "#d94a38"

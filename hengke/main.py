@@ -15,6 +15,7 @@ import sys
 
 from . import constants
 from .controllers import delivery_controller, report_controller
+from .services import data_provider
 from .utils import setup_logging
 from .views import console_view
 
@@ -30,6 +31,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--refresh", action="store_true", help="忽略缓存，强制重新下载行情")
     parser.add_argument("--no-deliver", action="store_true", help="只生成报告，不发邮件/微信")
+    parser.add_argument(
+        "--force-deliver",
+        action="store_true",
+        help="同一交易日已投递过也再发一次（默认按报告日期去重，节假日不会重复推送）",
+    )
     parser.add_argument("--open", action="store_true", help="生成后打开网页版报告")
     parser.add_argument("--verbose", action="store_true", help="输出更详细的日志")
     return parser.parse_args(argv)
@@ -61,15 +67,47 @@ def main(argv: list[str] | None = None) -> int:
             print(f"PDF 版：{paths['pdf']}")
 
             if not args.no_deliver:
-                for line in delivery_controller.deliver(
-                    report, settings, html_path=paths["html"], pdf_path=paths["pdf"]
-                ):
-                    print(line)
+                allowed, reason = delivery_controller.should_deliver(
+                    report, force=args.force_deliver
+                )
+                if not allowed:
+                    logger.info("跳过投递：%s", reason)
+                    print("跳过投递：" + reason)
+                else:
+                    for line in delivery_controller.deliver(
+                        report, settings, html_path=paths["html"], pdf_path=paths["pdf"]
+                    ):
+                        print(line)
 
             if args.open:
                 import webbrowser
 
                 webbrowser.open(paths["latest_html"].as_uri())
+
+        except report_controller.QualityBlockedError as exc:
+            # 数据不可信时不产出"建议"，只留一份异常说明并告警
+            notice = report_controller.write_block_notice(exc.instrument, exc.issues)
+            logger.error("数据体检阻断：%s（说明：%s）", "；".join(exc.issues), notice)
+            if not args.no_deliver:
+                for line in delivery_controller.deliver_alert(
+                    settings,
+                    title=f"【{exc.instrument.name}】数据异常，今日不出建议",
+                    message="\n".join(f"- {item}" for item in exc.issues),
+                ):
+                    print(line)
+            exit_code = 2
+
+        except data_provider.DataUnavailableError as exc:
+            logger.error("取数失败：%s", exc)
+            if not args.no_deliver:
+                for line in delivery_controller.deliver_alert(
+                    settings,
+                    title="【恒生科技跟踪】取数失败，今日报告未生成",
+                    message=str(exc),
+                ):
+                    print(line)
+            exit_code = 3
+
         except Exception as exc:            # noqa: BLE001 - 单个标的失败不影响其它标的
             logger.exception("生成 %s 报告失败：%s", symbol, exc)
             exit_code = 1

@@ -220,7 +220,8 @@ def render_html(report: DailyReport) -> str:
     <div class="meta">
       数据截止 <strong>{escape(report.report_date)}</strong>（收盘）　·　
       生成时间 {escape(report.generated_at)}　·　
-      数据源 tencent_kline + sina_quote　·　计价 {escape(report.instrument.currency)}
+      数据源 {escape(report.data_source or "腾讯日K")}　·　计价 {escape(report.instrument.currency)}
+      {_quality_badge(report)}
     </div>
   </header>
 
@@ -318,6 +319,15 @@ def render_html(report: DailyReport) -> str:
 
 
 # ---------------------------------------------------------------- 小工具
+def _quality_badge(report: DailyReport) -> str:
+    """数据质量徽章：OK 不显示；WARN 黄；BLOCK 红（BLOCK 实际不会走到这里）。"""
+    if report.quality_level == "WARN":
+        return '　·　<span style="color:#f0a63c;">数据存疑（见文末校验）</span>'
+    if report.quality_level == "BLOCK":
+        return '　·　<span style="color:#e05b4b;">数据异常，本次不建议操作</span>'
+    return ""
+
+
 def _rules_block(rules: list[str]) -> str:
     """把某位发言人的"条件清单"渲染成带编号的小卡片；没有就返回空串。"""
     if not rules:

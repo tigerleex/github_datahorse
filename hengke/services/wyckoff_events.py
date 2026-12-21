@@ -268,6 +268,7 @@ def scan(bars: list[Bar]) -> WyckoffScan:
 
     # ---------------- 排序、补全区间与阶段
     scan_result.events.sort(key=lambda event: event.date)
+    _attach_confirm_dates(scan_result.events, bars)
     scan_result.tr_low = tr_low
     scan_result.tr_high = tr_high
     scan_result.tr_start = sc_bar.date
@@ -281,6 +282,22 @@ def scan(bars: list[Bar]) -> WyckoffScan:
 
 
 # ================================================================ 量能工具
+def _attach_confirm_dates(events: list[WyckoffEvent], bars: list[Bar]) -> None:
+    """给每个事件补"确认日"= 事件当日的次一交易日。
+
+    威科夫事件都是收盘后才能判断的（SC 要看当天跌幅+量能，SOS 要看收盘是否站上上沿），
+    所以信号最早只能"第二天"使用。最后一根 K 线上的事件没有次日，confirm_date 留空，
+    由调用方视为"尚未可交易"。
+    """
+    date_to_index = {bar.date: index for index, bar in enumerate(bars)}
+    for event in events:
+        index = date_to_index.get(event.date)
+        if index is None or index + 1 >= len(bars):
+            event.confirm_date = ""
+            continue
+        event.confirm_date = bars[index + 1].date
+
+
 def relative_volume(bars: list[Bar], window: int = constants.VOLUME_SLOW) -> list[float]:
     """每根 K 线的量 ÷ 此前 window 日均量（含当日），1.0 = 与常态持平。
 
@@ -490,7 +507,38 @@ def _classify_phase(
     has_test = test_index is not None
     has_st = st_index is not None
 
-    if sos_index is not None and has_lps:
+    # ---------------- 先判"结构是否已经被否掉"（偏空分支）
+    # 旧版只写偏多/中性，导致计划层的"偏空"分支永远走不到，风险被系统性低估。
+    recent_spring = spring_index is not None and spring_index >= len(bars) - 3
+    broke_lower = close < result.tr_low * (1 - constants.WYCKOFF_BREAK_BUFFER)
+    sow_event = next((event for event in result.events if event.code == "SOW"), None)
+    invalidated: list[str] = []
+
+    if broke_lower and not recent_spring:
+        # 收盘有效跌破交易区间下沿，且没有当天的 Spring 收回 → 吸筹假设作废
+        for event in result.events:
+            if event.code in ("ST", "Test", "LPS"):
+                event.status = "已失效"
+                invalidated.append(f"{event.code}（{event.date}）")
+        result.phase_code = "Phase B-Fail"
+        result.phase_label = "破位（吸筹结构失效）"
+        result.detail = (
+            f"收盘 {close:,.2f} 有效跌破交易区间下沿 {result.tr_low:,.2f}"
+            f"（缓冲 {constants.WYCKOFF_BREAK_BUFFER * 100:.1f}%），且当天没有 Spring 式收回。"
+            "按威科夫，区间下沿被有效击穿意味着'吸筹'这个前提不再成立，"
+            "接下来要么是 Shakeout 后快速收回，要么直接进入 Markdown。"
+        )
+        result.bias = "偏空"
+    elif not has_sc and sow_event is not None:
+        # 只有 SOW、没有 SC：仍在下跌段，不能当"低位吸筹"讲
+        result.phase_code = "Markdown"
+        result.phase_label = "下跌段（SOW 之后，尚未出现 SC）"
+        result.detail = (
+            f"{sow_event.date} 已出现放量破位的 SOW，但至今没有形成 SC–AR 交易区间。"
+            "按威科夫，派发结束后的 Markdown 段里任何反弹都只是修复，不是吸筹。"
+        )
+        result.bias = "偏空"
+    elif sos_index is not None and has_lps:
         result.phase_code = "Phase D"
         result.phase_label = "吸筹（Phase D：SOS + LPS 已确认）"
         result.detail = (
@@ -542,15 +590,26 @@ def _classify_phase(
 
     # ---- 缺失环节 & 下一步盯什么
     missing: list[str] = []
-    if sos_index is None:
-        missing.append(f"SOS：收盘 > {result.tr_high:,.2f} 且量比 ≥ {constants.WYCKOFF_SOS_VOLUME:.1f}")
-    if sos_index is not None and not has_lps:
-        missing.append(f"LPS：SOS 后回踩不破 {result.tr_high:,.2f}，且量能萎缩")
-    if not has_spring and sos_index is None:
+    if result.bias == "偏空":
+        # 结构已破时，缺的不再是"买点"，而是"重新建立结构的证据"
         missing.append(
-            "Spring/Shakeout：跌破 "
-            f"{result.tr_low:,.2f} 后当天收回（本轮低点在抬高，也可能跳过 Spring 直接由 SOS 进入 Phase D）"
+            f"重新建区：先要一根放量阳线把收盘拉回 {result.tr_low:,.2f} 上方，"
+            "否则任何反弹都只算 Markdown 段内的修复"
         )
+        if sow_event is None:
+            missing.append("SOW：本轮下跌的起点尚未被量价确认（通常是放量跌破前一段箱体下沿）")
+    else:
+        if sos_index is None:
+            missing.append(f"SOS：收盘 > {result.tr_high:,.2f} 且量比 ≥ {constants.WYCKOFF_SOS_VOLUME:.1f}")
+        if sos_index is not None and not has_lps:
+            missing.append(f"LPS：SOS 后回踩不破 {result.tr_high:,.2f}，且量能萎缩")
+        if not has_spring and sos_index is None:
+            missing.append(
+                "Spring/Shakeout：跌破 "
+                f"{result.tr_low:,.2f} 后当天收回（本轮低点在抬高，也可能跳过 Spring 直接由 SOS 进入 Phase D）"
+            )
+    if invalidated:
+        missing.append("已失效事件：" + "、".join(invalidated) + "（跌破下沿后不再作为支撑依据）")
     result.missing = missing
 
     next_watch = [

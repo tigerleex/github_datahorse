@@ -25,6 +25,15 @@ TENCENT_KLINE_URL = (
 SINA_QUOTE_URL = "https://hq.sinajs.cn/list={code}"
 SINA_REFERER = "https://finance.sina.com.cn"
 
+# 缓存结构版本：字段含义变化时 +1，旧缓存会被自动忽略而不是被误读
+CACHE_SCHEMA_VERSION = 2
+# 复权口径：腾讯 day 接口返回的是不复权价格；换成 qfq 时必须同时改这里以生成新缓存
+ADJUSTMENT = "none"
+
+
+class DataUnavailableError(RuntimeError):
+    """取不到可用数据（无缓存且联网失败，或缓存已陈旧到不可用）。"""
+
 
 # ---------------------------------------------------------------- 对外接口
 def fetch_daily_bars(
@@ -32,64 +41,109 @@ def fetch_daily_bars(
     *,
     force_refresh: bool = False,
     history_bars: int | None = None,
+    cache_ttl_hours: float | None = None,
 ) -> tuple[list[Bar], dict[str, Any]]:
     """取得某标的的日K序列。
 
-    返回 (bars, meta)，meta 里记录数据来源、抓取时间、是否命中缓存，
+    返回 (bars, meta)，meta 里记录数据来源、抓取时间、是否命中缓存、复权口径，
     报告里会把这些信息打出来，做到"数据可追溯"。
+
+    ``cache_ttl_hours`` / ``history_bars`` 由配置（config/settings.json）传入，
+    缺省才退回 constants —— 否则模板里的字段就是摆设。
     """
     cache_path = constants.CACHE_DIR / f"{instrument.key}_daily.json"
-    cached = read_json(cache_path)
+    cached = _read_valid_cache(cache_path)
+    ttl_hours = constants.CACHE_TTL_HOURS if cache_ttl_hours is None else float(cache_ttl_hours)
 
-    if cached and not force_refresh and is_cache_fresh(
-        cached.get("fetched_at"), constants.CACHE_TTL_HOURS
-    ):
+    if cached and not force_refresh and is_cache_fresh(cached.get("fetched_at"), ttl_hours):
         bars = _bars_from_cache(cached)
         if bars:
-            meta = {
-                "source": cached.get("source", "cache"),
-                "fetched_at": cached.get("fetched_at"),
-                "from_cache": True,
-                "bar_count": len(bars),
-                "turnover_kind": cached.get("turnover_kind", "unknown"),
-            }
-            return bars, meta
+            return bars, _cache_meta(cached, bars, degraded=False)
 
     # 缓存缺失或过期 → 联网
     try:
         bars = _download_tencent_kline(
-            instrument.tencent_code, history_bars or constants.HISTORY_BARS
+            instrument.tencent_code,
+            int(history_bars or constants.HISTORY_BARS),
         )
-        turnover_kind = "amount" if instrument.market == "hk" else "volume_lot"
-        payload = {
-            "instrument": instrument.__dict__,
-            "source": "tencent_kline",
-            "turnover_kind": turnover_kind,
-            "fetched_at": now_str(),
-            "bars": [b.__dict__ for b in bars],
-        }
+        payload = _build_cache_payload(instrument, bars)
         write_json(cache_path, payload)
         meta = {
             "source": "tencent_kline",
             "fetched_at": payload["fetched_at"],
             "from_cache": False,
             "bar_count": len(bars),
-            "turnover_kind": turnover_kind,
+            "turnover_kind": payload["turnover_kind"],
+            "adjustment": ADJUSTMENT,
         }
         return bars, meta
     except Exception as exc:                # noqa: BLE001
-        # 联网失败是常态（网络受限时尤其如此），有旧缓存就降级使用并记录
-        if cached:
-            bars = _bars_from_cache(cached)
-            meta = {
-                "source": f"cache(降级：{exc})",
-                "fetched_at": cached.get("fetched_at"),
-                "from_cache": True,
-                "bar_count": len(bars),
-                "turnover_kind": cached.get("turnover_kind", "unknown"),
-            }
-            return bars, meta
-        raise
+        # 联网失败是常态（网络受限时尤其如此），有旧缓存就降级使用——但不能无限降级：
+        # 缓存里的最后一根K线如果已经太旧，用它算出来的"今天该买在哪"就是误导。
+        if not cached:
+            raise DataUnavailableError(f"{instrument.name} 取数失败且无本地缓存：{exc}") from exc
+        bars = _bars_from_cache(cached)
+        stale_days = _staleness_days(bars)
+        if stale_days > constants.CACHE_MAX_STALE_DAYS:
+            raise DataUnavailableError(
+                f"{instrument.name} 联网失败，本地缓存最后一根为 {bars[-1].date}"
+                f"（距今 {stale_days} 天，超过 {constants.CACHE_MAX_STALE_DAYS} 天上限），"
+                "已拒绝使用陈旧数据生成报告。"
+            ) from exc
+        return bars, _cache_meta(cached, bars, degraded=True, reason=str(exc))
+
+
+# ---------------------------------------------------------------- 缓存辅助
+def _read_valid_cache(cache_path) -> dict[str, Any] | None:
+    """读缓存并校验结构版本 + 复权口径；不兼容就当作没有缓存。"""
+    cached = read_json(cache_path)
+    if not cached:
+        return None
+    if cached.get("schema_version") != CACHE_SCHEMA_VERSION:
+        return None
+    if cached.get("adjustment") != ADJUSTMENT:
+        return None
+    return cached
+
+
+def _build_cache_payload(instrument: Instrument, bars: list[Bar]) -> dict[str, Any]:
+    """缓存不只存K线，还要能自解释"这批数据是什么口径"。"""
+    turnover_kind = "amount" if instrument.market == "hk" else "volume_lot"
+    return {
+        "schema_version": CACHE_SCHEMA_VERSION,
+        "instrument": instrument.__dict__,
+        "source": "tencent_kline",
+        "turnover_kind": turnover_kind,
+        "adjustment": ADJUSTMENT,
+        "fetched_at": now_str(),
+        "bars": [bar.__dict__ for bar in bars],
+    }
+
+
+def _cache_meta(
+    cached: dict[str, Any], bars: list[Bar], *, degraded: bool, reason: str = ""
+) -> dict[str, Any]:
+    stale_days = _staleness_days(bars)
+    source = cached.get("source", "cache")
+    return {
+        "source": f"{source}(降级：{reason})" if degraded else source,
+        "fetched_at": cached.get("fetched_at"),
+        "from_cache": True,
+        "degraded": degraded,
+        "bar_count": len(bars),
+        "turnover_kind": cached.get("turnover_kind", "unknown"),
+        "adjustment": cached.get("adjustment", "unknown"),
+        "stale_days": stale_days,
+        "last_bar_date": bars[-1].date if bars else "",
+    }
+
+
+def _staleness_days(bars: list[Bar], today: str | None = None) -> int:
+    if not bars:
+        return 9999
+    from ..utils import days_between, today_str
+
+    return days_between(bars[-1].date, today or today_str())
 
 
 def fetch_quote_snapshot(instrument: Instrument) -> dict[str, Any]:

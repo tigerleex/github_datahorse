@@ -1,13 +1,24 @@
 ﻿# =============================================================
 #  每日 9:00 自动运行入口（由 Windows 任务计划程序调用）
 #
-#  为什么用 .ps1 而不是 .bat：
-#  本机用户目录是中文（C:\Users\万容\...），.bat 用系统默认代码页读文件，
-#  中文路径极易被读成乱码导致"找不到 python"。PowerShell 脚本可存 UTF-8 BOM，
-#  中文路径稳定可用。
+#  设计要点
+#  1. 不写死个人安装路径：优先项目内 .venv，其次 py 启动器，最后 PATH 里的 python。
+#     换一台机器只要装好依赖就能跑，不需要改脚本。
+#  2. 单实例锁：任务计划可能被手动触发与定时触发撞在一起，
+#     两个进程同时写 data/state 会互相覆盖，所以用独占文件锁挡住第二个。
+#  3. 日志统一 UTF-8（无 BOM）追加：
+#     Windows PowerShell 5.1 的 *>> 默认写 UTF-16，日志会变成乱码。
+#  4. 失败不静默：退出码透传，Python 侧负责发微信告警（数据异常/取数失败）。
 #
-#  日志编码：统一用 UTF-8（无 BOM）追加，避免 PowerShell 5.1 用 UTF-16 写导致乱码。
+#  为什么用 .ps1 而不是 .bat：本机用户目录含中文，
+#  .bat 按系统代码页解析，中文路径容易被读成乱码导致"找不到 python"。
 # =============================================================
+
+# 允许从命令行额外传参（例如 -ExtraArgs '--no-deliver' 做冒烟测试）；
+# 定时任务不传参，走默认行为（生成 + 投递）。
+param(
+    [string[]]$ExtraArgs = @()
+)
 
 $ErrorActionPreference = 'Continue'
 
@@ -22,22 +33,60 @@ New-Item -ItemType Directory -Force -Path (Split-Path $LogPath) | Out-Null
 $env:PYTHONIOENCODING = 'utf-8'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-[System.IO.File]::AppendAllText($LogPath, "`r`n===== start $stamp =====", $utf8)
+function Write-Log([string]$text) {
+    [System.IO.File]::AppendAllText($LogPath, $text, $utf8)
+}
 
-# 优先用装了 requests / reportlab 的解释器（PATH 里可能还有别的 python）
-$PythonExe = 'C:\Users\万容\AppData\Local\Programs\Python\Python313\python.exe'
-if (-not (Test-Path $PythonExe)) {
+# ---------------- 单实例锁
+$LockPath = Join-Path $ProjectRoot 'data\logs\run.lock'
+$lockStream = $null
+try {
+    $lockStream = [System.IO.File]::Open($LockPath, 'CreateNew', 'Write', 'None')
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes("pid=$PID")
+    $lockStream.Write($bytes, 0, $bytes.Length)
+    $lockStream.Flush()
+} catch {
+    Write-Log "`r`n===== skip $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')：已有实例在运行 ====="
+    exit 0
+}
+
+# ---------------- 解释器定位（按优先级，不写死用户名）
+$PyArgs = @()
+$PythonExe = $null
+foreach ($item in @(
+    (Join-Path $ProjectRoot '.venv\Scripts\python.exe'),
+    (Join-Path $ProjectRoot 'venv\Scripts\python.exe')
+)) {
+    if (Test-Path $item) { $PythonExe = $item; break }
+}
+if (-not $PythonExe) {
+    $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
+    if ($pyLauncher) {
+        $PythonExe = $pyLauncher.Source
+        $PyArgs = @('-3')
+    }
+}
+if (-not $PythonExe) {
     $PythonExe = (Get-Command python -ErrorAction SilentlyContinue).Source
 }
 if (-not $PythonExe) {
-    [System.IO.File]::AppendAllText($LogPath, "`r`nFATAL: python not found", $utf8)
+    Write-Log "`r`nFATAL: python not found（请先创建 .venv 或安装 Python）"
+    if ($lockStream) { $lockStream.Close() }
+    Remove-Item $LockPath -Force -ErrorAction SilentlyContinue
     exit 1
 }
 
-$output = & $PythonExe -m hengke.main 2>&1 | Out-String
+$stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+Write-Log "`r`n===== start $stamp ====="
+Write-Log "`r`ninterpreter: $PythonExe $($PyArgs -join ' ')"
+
+$output = & $PythonExe @PyArgs -m hengke.main @ExtraArgs 2>&1 | Out-String
 $code = $LASTEXITCODE
-[System.IO.File]::AppendAllText($LogPath, $output, $utf8)
-[System.IO.File]::AppendAllText($LogPath, "`r`n===== end exitcode $code =====", $utf8)
+Write-Log $output
+Write-Log "`r`n===== end exitcode $code ====="
+
+# ---------------- 释放锁
+if ($lockStream) { $lockStream.Close() }
+Remove-Item $LockPath -Force -ErrorAction SilentlyContinue
 
 exit $code

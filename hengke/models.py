@@ -104,6 +104,10 @@ class Position:
             return float(self.cost_price)
         if self.drawdown_ratio >= 0:
             return current_price
+        if self.drawdown_ratio <= -1.0:
+            # 浮亏 -100% 意味着成本无论多高都推不出来（且现实中已归零），
+            # 直接返回现价，避免 current_price / 0 抛 ZeroDivisionError 把整份报告带崩。
+            return current_price
         return current_price / (1.0 + self.drawdown_ratio)
 
     def floating_pnl(self, current_price: float) -> float:
@@ -190,6 +194,16 @@ class WyckoffEvent:
     status: str              # 已成立 / 待确认 / 已失效
     meaning: str             # 这个动作为什么重要
     observation: str = ""    # 之后需要看到什么才算数
+    confirm_date: str = ""   # 信号真正"可用"的日期（通常是事件次一交易日）
+
+    @property
+    def is_confirmed(self) -> bool:
+        """事件是否已经跨过确认日。
+
+        why 需要这个字段：事件是"事后看量价"标出来的，标注当天收盘时人还不知道它成立。
+        回测只能用 confirm_date 之后的价格，否则就是把未来信息喂给策略（前视偏差）。
+        """
+        return self.status == "已成立" and bool(self.confirm_date)
 
 
 @dataclass
@@ -269,6 +283,12 @@ class DailyReport:
     satellite: SatelliteView | None
     headline: str
     summary_lines: list[str]
+    # 数据质量等级：OK / WARN / BLOCK。BLOCK 时不应给出任何操作建议
+    quality_level: str = "OK"
+    # 实际用到的数据源（写进报告页眉，避免"声明了但没调用"）
+    data_source: str = ""
+    # 最新一根K线距今天数，用于在报告里标注"数据截至"
+    data_lag_days: int = 0
 
     @property
     def last_bar(self) -> Bar:

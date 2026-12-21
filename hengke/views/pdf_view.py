@@ -78,7 +78,9 @@ def render_pdf(report: DailyReport, output_path: Path) -> Path:
     story = []
     story += _section_header(report, styles)
     story += _section_kpi(report, styles)
+    story += _section_chart(report, styles)
     story += _section_wyckoff(report, styles)
+    story += _section_chart_notes(report, styles)
     story += _section_roundtable(report, styles)
     story += _section_actions(report, styles)
     story += _section_scenarios(report, styles)
@@ -199,10 +201,35 @@ def _section_kpi(report: DailyReport, s: dict) -> list:
     ]
 
 
+def _section_chart(report: DailyReport, s: dict) -> list:
+    """威科夫结构图：K 线 + 量能 + 箱体 + 关键位 + 圈码标记。"""
+    from . import wyckoff_chart
+
+    geometry = wyckoff_chart.build_chart_geometry(
+        report.bars, report.indicators, report.wyckoff
+    )
+    if not geometry:
+        return []
+
+    width = 178 * mm
+    height = width * geometry["height"] / geometry["width"]
+    drawing = wyckoff_chart.render_reportlab(geometry, width=width, height=height)
+
+    return [
+        _p("二、威科夫结构图（近 120 个交易日）", s["h2"]),
+        drawing,
+        _p(
+            "K 线红涨绿跌；蓝线 MA20、橙线 MA60；灰色虚线框为 60 日箱体；"
+            "绿虚线支撑、红虚线阻力；①②③…为关键事件点，逐条解释见下一节。",
+            s["small"],
+        ),
+    ]
+
+
 def _section_wyckoff(report: DailyReport, s: dict) -> list:
     wyckoff = report.wyckoff
     items = [
-        _p("二、威科夫结构判定", s["h2"]),
+        _p("三、威科夫结构判定", s["h2"]),
         _p(f"<b>{wyckoff.phase}</b>　—　{wyckoff.phase_detail}", s["body"]),
         Spacer(1, 3),
     ]
@@ -217,6 +244,44 @@ def _section_wyckoff(report: DailyReport, s: dict) -> list:
     return items
 
 
+def _section_chart_notes(report: DailyReport, s: dict) -> list:
+    """图表解读：图上的每一根线、每一个圈码都对应一段可复核的价格事实。"""
+    wyckoff = report.wyckoff
+    items = [
+        _p("四、图表解读：图上的每一根线在说什么", s["h2"]),
+        _p("<b>（一）结构与划线</b>", s["body"]),
+    ]
+    items += [_p(f"· {note}", s["bullet"]) for note in wyckoff.chart_notes]
+
+    items.append(_p("<b>（二）量能</b>", s["body"]))
+    items += [_p(f"· {note}", s["bullet"]) for note in wyckoff.volume_notes]
+
+    items.append(_p("<b>（三）标记点图例</b>", s["body"]))
+    for mark in wyckoff.marks:
+        items.append(_p(f"<b>{mark.label}</b>　{mark.date}　{mark.note}", s["bullet"]))
+
+    items.append(
+        Spacer(1, 4)
+    )
+    items.append(
+        Table(
+            [[_p(f"<b>结构对操作的含义：</b>{wyckoff.action_implication}", s["body"])]],
+            colWidths=[178 * mm],
+            style=TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), CARD_BG),
+                    ("BOX", (0, 0), (-1, -1), 0.5, LINE),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ]
+            ),
+        )
+    )
+    return items
+
+
 def _section_roundtable(report: DailyReport, s: dict) -> list:
     data = [[
         _p("<b>角色</b>", s["cell"]),
@@ -225,13 +290,19 @@ def _section_roundtable(report: DailyReport, s: dict) -> list:
     ]]
     for opinion in report.opinions:
         body = "；".join(opinion.points) + f"<br/><i>“{opinion.one_liner}”</i>"
+        if opinion.rules:
+            rules = "<br/>".join(f"· {rule}" for rule in opinion.rules)
+            body += (
+                "<br/><font color='#b7791f'><b>条件清单（可逐条对照明天验证）</b></font>"
+                f"<br/><font size=7.8>{rules}</font>"
+            )
         data.append([
             _p(f"<b>{opinion.persona}</b><br/><font size=7 color='#6b7280'>{opinion.framework}</font>", s["cell"]),
             _p(opinion.stance, s["cell"]),
             _p(body, s["cell"]),
         ])
     return [
-        _p("三、圆桌会议（框架模拟，非真实机构观点）", s["h2"]),
+        _p("五、圆桌会议（框架模拟，非真实机构观点）", s["h2"]),
         Table(
             data,
             colWidths=[34 * mm, 14 * mm, 128 * mm],
@@ -249,7 +320,7 @@ def _section_roundtable(report: DailyReport, s: dict) -> list:
 
 
 def _section_actions(report: DailyReport, s: dict) -> list:
-    items = [_p("四、今天怎么做", s["h2"])]
+    items = [_p("六、今天怎么做", s["h2"])]
     items += [_p(f"{index}. {action}", s["body"]) for index, action in enumerate(report.plan.today_actions, 1)]
     return items
 
@@ -269,7 +340,7 @@ def _section_scenarios(report: DailyReport, s: dict) -> list:
             _p(scenario.detail, s["cell"]),
         ])
     return [
-        _p("五、三种走势的应对", s["h2"]),
+        _p("七、三种走势的应对", s["h2"]),
         Table(
             data,
             colWidths=[18 * mm, 46 * mm, 34 * mm, 78 * mm],
@@ -303,7 +374,7 @@ def _section_tranches(report: DailyReport, s: dict) -> list:
             _p(tranche.condition, s["cell"]),
         ])
     return [
-        _p("六、补仓档位表", s["h2"]),
+        _p("八、补仓档位表", s["h2"]),
         Table(
             data,
             colWidths=[18 * mm, 24 * mm, 20 * mm, 22 * mm, 92 * mm],
@@ -335,7 +406,7 @@ def _section_changes(report: DailyReport, s: dict) -> list:
             _p(change.note, s["cell"]),
         ])
     return [
-        _p("七、与上一份方案的对比（偏移解释）", s["h2"]),
+        _p("九、与上一份方案的对比（偏移解释）", s["h2"]),
         Table(
             data,
             colWidths=[22 * mm, 40 * mm, 40 * mm, 74 * mm],
@@ -353,10 +424,10 @@ def _section_changes(report: DailyReport, s: dict) -> list:
 
 
 def _section_watch(report: DailyReport, s: dict) -> list:
-    items = [_p("八、需要持续关注", s["h2"])]
+    items = [_p("十、需要持续关注", s["h2"])]
     items += [_p(f"· {item}", s["bullet"]) for item in report.plan.watch_items]
     items.append(Spacer(1, 4))
-    items.append(_p("九、风险控制", s["h2"]))
+    items.append(_p("十一、风险控制", s["h2"]))
     items += [_p(f"· {item}", s["bullet"]) for item in report.plan.risk_notes]
     return items
 
@@ -389,7 +460,7 @@ def _section_satellite(report: DailyReport, s: dict) -> list:
         _p(fmt_pct(satellite.drawdown_from_high), s["cell"]),
     ]]
     return [
-        _p("十、观察标的对比", s["h2"]),
+        _p("十二、观察标的对比", s["h2"]),
         Table(
             data,
             colWidths=[46 * mm, 30 * mm, 30 * mm, 34 * mm, 36 * mm],
@@ -415,7 +486,7 @@ def _section_footer(report: DailyReport, s: dict) -> list:
     """
     items: list = []
     if report.quality_issues:
-        items.append(_p("十一、数据校验", s["h2"]))
+        items.append(_p("十三、数据校验", s["h2"]))
         items += [_p(f"· {issue}", s["bullet"]) for issue in report.quality_issues]
     return items
 

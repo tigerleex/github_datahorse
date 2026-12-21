@@ -28,7 +28,7 @@ def build_roundtable(
     """生成五方发言。"""
     return [
         _wyckoff_speaker(ind, wyckoff, instrument_name),
-        _cis_speaker(ind, wyckoff),
+        _cis_speaker(ind, wyckoff, position),
         _li_daxiao_speaker(ind, position, instrument_name),
         _morgan_speaker(ind, wyckoff),
         _goldman_speaker(ind, wyckoff),
@@ -60,6 +60,10 @@ def _wyckoff_speaker(ind: IndicatorSnapshot, wyckoff: WyckoffView, name: str) ->
         f"价格处在 60 日箱体的 {ind.position_in_mid_range * 100:.0f}% 位置。",
         f"量比 {ind.volume_ratio:.2f}："
         + ("放量说明有资金参与，突破才可信。" if ind.volume_ratio >= 1.2 else "量能不济，任何反弹都要打折看待。"),
+        "图上已标出关键点："
+        + "、".join(mark.label for mark in wyckoff.marks)
+        + "。每个点对应的价格事实，在「图表解读」里逐条列出。",
+        f"结构结论怎么用：{wyckoff.action_implication}",
     ]
     one_liner = (
         "结构没走完之前，仓位只能试探，不能重锤。"
@@ -75,25 +79,72 @@ def _wyckoff_speaker(ind: IndicatorSnapshot, wyckoff: WyckoffView, name: str) ->
     )
 
 
-def _cis_speaker(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> Opinion:
-    """CIS（小手川隆）：趋势跟随、严格止损、不逆势摊平。"""
+def _cis_speaker(
+    ind: IndicatorSnapshot, wyckoff: WyckoffView, position: Position
+) -> Opinion:
+    """CIS（小手川隆）：顺势、只做规则内的、错就砍、对了才加。
+
+    这里把 CIS 的公开操盘框架落成"带数字的条件清单"：
+    顺势前提、入场触发、止损位、头寸规模、加仓规则、失效信号。
+    每一条都能被第二天的行情证伪——不能证伪的规则不是规则。
+    """
+    ma20 = ind.ma.get(20, ind.close)
+    ma60 = ind.ma.get(60, ind.close)
     ma20_dev = ind.ma_deviation.get(20, 0.0)
+    atr = ind.atr or ind.close * 0.02
+    pnl = position.floating_pnl(ind.close)
+
+    trend_ok = ind.close > ma20 and ma20 > ma60
+    stop_level = max(wyckoff.support, ind.close - atr * 2)
+    risk_points = ind.close - stop_level
+    first_add_value = position.planned_add_units * 0.25
+
     points = [
-        f"现价相对 MA20 偏离 {ma20_dev:+.1f}%，"
-        + ("站在均线上方才具备做多前提。" if ma20_dev > 0 else "均线之下就是下跌趋势，做多属于逆势。"),
-        f"ATR {ind.atr:.1f} 点（{ind.atr_pct:.1f}%），意味着两天正常波动就能吃掉 {ind.atr_pct * 2:.0f}%，"
-        "仓位必须按这个波动率来配。",
-        "我的规则很简单：亏损单不加仓，只加已经证明自己对的那一笔。",
+        f"趋势前提：现价 {ind.close:,.2f}，" + (
+            f"在 MA20 {ma20:,.2f} 之上、且 MA20 高于 MA60，满足'只在多头排列里做多'的第一条。"
+            if trend_ok
+            else f"相对 MA20 偏离 {ma20_dev:+.1f}%，" + (
+                "已站上 MA20 但 MA20 仍在 MA60 下方，只能算'跌势中的反抽'，不是多头趋势。"
+                if ind.close > ma20
+                else "仍在 MA20 之下，按我的规则这里不做多——逆势抄底是我亏钱最快的方式。"
+            )
+        ),
+        f"入场触发：不是'到价就买'，而是等三个信号同向——① 收盘站上 MA20 {ma20:,.0f}；"
+        f"② 当日量比 ≥ 1.2（现在 {ind.volume_ratio:.2f}）；③ 第二天不跌回均线下方。"
+        "三条缺一条，我就继续等，市场不会因为我着急而改变方向。",
+        f"止损：把止损放在 {stop_level:,.0f}（支撑 {wyckoff.support:,.0f} 与"
+        f"现价减 2ATR 的 {ind.close - atr * 2:,.0f} 取高者），单笔风险 {risk_points:,.0f} 点、"
+        f"约 {risk_points / ind.close * 100:.1f}%。跌破就走，不找理由。",
+        f"头寸：ATR {atr:,.1f} 点（{ind.atr_pct:.1f}%）说明两天正常波动就能吃掉"
+        f" {ind.atr_pct * 2:.1f}%，仓位必须按波动率配。第一笔试仓只投计划补仓量的 "
+        f"{first_add_value * 100:.0f}%（约 {first_add_value:.2f} 份），亏了不加，对了才加。",
+        f"为什么现在仍值得关注：你浮亏 {pnl:+.1f}%，成本在 {position.resolve_cost(ind.close):,.0f}，"
+        "这意味着上方任何反弹都会遇到解套盘抛压。所以我的做法是'用新钱在低位建新仓'，"
+        "而不是'用新钱去救旧仓'——两者在账面上一样，在纪律上完全不同。",
     ]
+
+    rules = [
+        f"条件①（趋势）：收盘 > MA20（{ma20:,.0f}）且 MA20 > MA60（{ma60:,.0f}）→ 当前"
+        + ("满足" if trend_ok else "不满足"),
+        f"条件②（量能）：入场日量比 ≥ 1.2 → 当前 {ind.volume_ratio:.2f}，"
+        + ("满足" if ind.volume_ratio >= 1.2 else "不满足"),
+        f"条件③（确认）：站上 MA20 后 1—3 日回踩不破 {stop_level:,.0f} → 待盘中验证",
+        f"止损位：{stop_level:,.0f}（跌破即离场，不设'再看一天'）",
+        "加仓条件：浮盈 ≥ 1 倍初始风险（1R ≈ "
+        f"{risk_points:,.0f} 点）后才加，且加仓量 ≤ 首笔的 50%",
+        "禁止项：亏损单不加仓；不在 MA20 下方做多；不因'便宜'而提前满仓",
+    ]
+
     one_liner = (
         "想补仓可以，但先把'跌破哪里就认错'写下来，否则补仓会变成补刀。"
     )
     return Opinion(
         persona="CIS（趋势交易）",
         framework="顺势 + 快速止损 + 让利润奔跑",
-        stance="偏空" if ma20_dev < 0 else "偏多",
+        stance="偏多" if trend_ok else ("中性" if ind.close > ma20 else "偏空"),
         points=points,
         one_liner=one_liner,
+        rules=rules,
     )
 
 

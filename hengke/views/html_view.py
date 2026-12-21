@@ -11,7 +11,7 @@ from html import escape
 from .. import constants
 from ..models import DailyReport
 from ..utils import fmt_amount, fmt_pct, fmt_price
-from .svg_chart import build_price_svg
+from . import wyckoff_chart
 
 
 def render_html(report: DailyReport) -> str:
@@ -51,6 +51,7 @@ def render_html(report: DailyReport) -> str:
             </div>
             <div class="framework">{escape(o.framework)}</div>
             <ul>{''.join(f'<li>{escape(p)}</li>' for p in o.points)}</ul>
+            {_rules_block(o.rules)}
             <div class="one-liner">“{escape(o.one_liner)}”</div>
         </div>"""
         for o in report.opinions
@@ -100,8 +101,19 @@ def render_html(report: DailyReport) -> str:
           </tr></table>
         </section>"""
 
-    chart_svg = build_price_svg(
-        report.bars, support=wyckoff.support, resistance=wyckoff.resistance
+    chart_svg = wyckoff_chart.render_svg(
+        wyckoff_chart.build_chart_geometry(report.bars, ind, wyckoff),
+        background="#0d1016",
+    )
+
+    chart_notes_html = "".join(f"<li>{escape(n)}</li>" for n in wyckoff.chart_notes)
+    volume_notes_html = "".join(f"<li>{escape(n)}</li>" for n in wyckoff.volume_notes)
+    marks_html = "".join(
+        f"""<div class="mark-row"><span class="mark-badge k-{escape(m.kind)}">{escape(m.label.split(' ')[0])}</span>
+        <div><strong>{escape(m.label.split(' ', 1)[-1])}</strong>　
+        <span class="mark-date">{escape(m.date)}</span>
+        <div class="mark-note">{escape(m.note)}</div></div></div>"""
+        for m in wyckoff.marks
     )
 
     return f"""<!DOCTYPE html>
@@ -149,6 +161,29 @@ def render_html(report: DailyReport) -> str:
   .badge.flat {{ color:{constants.COLOR_NEUTRAL}; border-color:{constants.COLOR_NEUTRAL}; }}
   ul {{ padding-left:20px; }}
   .two-col {{ display:grid; grid-template-columns:1fr 1fr; gap:14px; }}
+  .caption {{ color:#6f747f; font-size:12.5px; margin-top:8px; line-height:1.7; }}
+  .sub-title {{ color:#9fb4ff; font-size:13.5px; font-weight:600; margin:14px 0 6px;
+                padding-bottom:4px; border-bottom:1px dashed #262a33; }}
+  .sub-title:first-child {{ margin-top:0; }}
+  .mark-row {{ display:flex; gap:10px; align-items:flex-start; padding:8px 0;
+               border-bottom:1px solid #1e232d; }}
+  .mark-row:last-child {{ border-bottom:none; }}
+  .mark-badge {{ flex:none; width:24px; height:24px; border-radius:50%; display:flex;
+                 align-items:center; justify-content:center; font-size:12px;
+                 border:1px solid #4a7dff; color:#9fb4ff; }}
+  .mark-badge.k-low {{ border-color:{constants.COLOR_DOWN}; color:{constants.COLOR_DOWN}; }}
+  .mark-badge.k-high {{ border-color:{constants.COLOR_UP}; color:{constants.COLOR_UP}; }}
+  .mark-badge.k-spring {{ border-color:#f0a63c; color:#f0a63c; }}
+  .mark-badge.k-breakout {{ border-color:#b57bff; color:#b57bff; }}
+  .mark-date {{ color:#6f747f; font-size:12px; }}
+  .mark-note {{ color:#aeb4c0; font-size:13px; margin-top:2px; }}
+  .implication {{ margin-top:16px; padding:14px 16px; background:#1a1f2b; border:1px solid #2a3140;
+                  border-left:3px solid #f0a63c; border-radius:8px; color:#d9dee8; font-size:14px; }}
+  .rules {{ margin:10px 0 8px; padding:12px 14px; background:#11151d; border:1px solid #232833;
+            border-radius:8px; }}
+  .rules .rules-title {{ color:#f0a63c; font-size:12.5px; margin-bottom:6px; letter-spacing:.5px; }}
+  .rules ol {{ margin:0; padding-left:20px; }}
+  .rules li {{ font-size:13.5px; color:#c9ced8; margin:3px 0; }}
   footer {{ margin-top:44px; border-top:1px solid #262a33; padding-top:16px;
             color:#6f747f; font-size:12px; line-height:1.8; }}
   @media (max-width:760px) {{
@@ -173,8 +208,10 @@ def render_html(report: DailyReport) -> str:
   <h2>关键指标</h2>
   <div class="grid">{kpi_html}</div>
 
-  <h2>走势结构（近 120 个交易日）</h2>
-  <div class="card">{chart_svg}</div>
+  <h2>威科夫结构图（近 120 个交易日）</h2>
+  <div class="card" style="padding:10px;">{chart_svg}</div>
+  <div class="caption">K 线红涨绿跌；蓝线 MA20、橙线 MA60；灰色虚线框为 60 日箱体；
+  绿虚线支撑、红虚线阻力；①②③… 为关键事件点，逐条解释见下。</div>
 
   <h2>威科夫结构判定</h2>
   <div class="card">
@@ -186,6 +223,17 @@ def render_html(report: DailyReport) -> str:
       关键阻力 <strong>{wyckoff.resistance:,.2f}</strong>　·　
       当前倾向 <strong>{escape(wyckoff.bias)}</strong>
     </div>
+  </div>
+
+  <h2>图表解读：图上的每一根线在说什么</h2>
+  <div class="card">
+    <div class="sub-title">一、结构与划线</div>
+    <ul>{chart_notes_html}</ul>
+    <div class="sub-title">二、量能</div>
+    <ul>{volume_notes_html}</ul>
+    <div class="sub-title">三、标记点图例</div>
+    {marks_html}
+    <div class="implication">结构对操作的含义：{escape(wyckoff.action_implication)}</div>
   </div>
 
   <h2>圆桌会议（框架模拟）</h2>
@@ -233,6 +281,15 @@ def render_html(report: DailyReport) -> str:
 
 
 # ---------------------------------------------------------------- 小工具
+def _rules_block(rules: list[str]) -> str:
+    """把某位发言人的"条件清单"渲染成带编号的小卡片；没有就返回空串。"""
+    if not rules:
+        return ""
+    items = "".join(f"<li>{escape(rule)}</li>" for rule in rules)
+    return f"""<div class="rules"><div class="rules-title">条件清单（可逐条对照明天验证）</div>
+        <ol>{items}</ol></div>"""
+
+
 def _stance_class(stance: str) -> str:
     if "多" in stance:
         return "bull"

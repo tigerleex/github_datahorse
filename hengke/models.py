@@ -155,6 +155,18 @@ class Opinion:
     stance: str              # 偏多 / 中性 / 偏空
     points: list[str] = field(default_factory=list)
     one_liner: str = ""
+    rules: list[str] = field(default_factory=list)   # 该流派的"条件清单"（可量化、可执行）
+
+
+@dataclass
+class ChartMark:
+    """威科夫图上要标出来的一个点（低点、假破、突破、当前……）。"""
+
+    date: str
+    price: float
+    label: str               # 图上的短标签，如 "③ 突破"
+    kind: str                # low / high / spring / breakout / now
+    note: str = ""           # 给图例用的解释
 
 
 @dataclass
@@ -167,6 +179,18 @@ class WyckoffView:
     support: float = 0.0
     resistance: float = 0.0
     bias: str = "中性"
+
+    # ---- 图上要画的结构（箱体 + 标记点）
+    range_upper: float = 0.0
+    range_lower: float = 0.0
+    range_start: str = ""
+    range_end: str = ""
+    marks: list[ChartMark] = field(default_factory=list)
+
+    # ---- 图表解读与操作含义（报告正文会逐条列出）
+    chart_notes: list[str] = field(default_factory=list)
+    volume_notes: list[str] = field(default_factory=list)
+    action_implication: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -117,17 +117,26 @@ def render_html(report: DailyReport) -> str:
     )
 
     # ---- 事件表：每个威科夫事件一行，日期/价格/量能/状态/含义都能复核
-    event_rows = "".join(
-        f"""<tr><td><strong>{escape(event.code)}</strong><br>
-        <span style="color:#8a8f99;font-size:12px;">{escape(event.name)}</span></td>
-        <td>{escape(event.date)}</td>
-        <td class="num">{event.price:,.2f}</td>
-        <td class="num">{event.volume_ratio:.2f}×</td>
-        <td>{escape(event.status)}</td>
-        <td class="note-cell">{escape(event.meaning)}
-        {f"<br><span style='color:#8a8f99;'>要确认：{escape(event.observation)}</span>" if event.observation else ""}</td></tr>"""
-        for event in wyckoff.events
-    ) or "<tr><td colspan='6'>窗口内没有识别到清晰事件。</td></tr>"
+    # 已失效事件（破位后的 ST/Test/LPS）整行置灰 + 划掉价格，避免"看到 ST 就以为支撑还在"
+    def _event_row(event) -> str:
+        invalid = event.is_invalidated
+        row_style = ' style="color:#9aa0a6;"' if invalid else ""
+        price_style = ' style="text-decoration:line-through;"' if invalid else ""
+        status_text = escape(event.status)
+        return (
+            f"""<tr{row_style}><td><strong>{escape(event.code)}</strong><br>
+            <span style="color:#8a8f99;font-size:12px;">{escape(event.name)}</span></td>
+            <td>{escape(event.date)}</td>
+            <td class="num"{price_style}>{event.price:,.2f}</td>
+            <td class="num">{event.volume_ratio:.2f}×</td>
+            <td>{status_text}</td>
+            <td class="note-cell">{escape(event.meaning)}
+            {f"<br><span style='color:#8a8f99;'>要确认：{escape(event.observation)}</span>" if event.observation else ""}</td></tr>"""
+        )
+
+    event_rows = "".join(_event_row(event) for event in wyckoff.events) or (
+        "<tr><td colspan='6'>窗口内没有识别到清晰事件。</td></tr>"
+    )
 
     missing_html = "".join(f"<li>{escape(item)}</li>" for item in wyckoff.missing_events) or "<li>序列完整。</li>"
     next_watch_html = "".join(f"<li>{escape(item)}</li>" for item in wyckoff.next_watch)
@@ -223,6 +232,7 @@ def render_html(report: DailyReport) -> str:
       数据源 {escape(report.data_source or "腾讯日K")}　·　计价 {escape(report.instrument.currency)}
       {_quality_badge(report)}
     </div>
+    {f'<div class="meta quote-note">{escape(report.quote_note)}</div>' if report.quote_note else ""}
   </header>
 
   <section class="headline">{escape(report.headline)}</section>

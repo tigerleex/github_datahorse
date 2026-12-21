@@ -142,7 +142,10 @@ def _build_scenarios(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> list[Scena
     )
     side = Scenario(
         name="横盘路径",
-        condition=f"在 {ind.low_mid:,.0f}—{ind.high_mid:,.0f} 之间反复，量比维持在 0.8—1.2",
+        condition=(
+            f"在 {ind.low_mid:,.0f}—{ind.high_mid:,.0f} 之间反复，"
+            f"量比维持在 {constants.VOLUME_SHRINK:.1f}—{constants.VOLUME_EXPAND:.1f}"
+        ),
         action="用时间换成本，按月小额定投",
         detail=(
             "把本该一次投的补仓资金拆成 12 份，每月固定一天买 1 份；"

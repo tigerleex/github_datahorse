@@ -202,8 +202,18 @@ class WyckoffEvent:
 
         why 需要这个字段：事件是"事后看量价"标出来的，标注当天收盘时人还不知道它成立。
         回测只能用 confirm_date 之后的价格，否则就是把未来信息喂给策略（前视偏差）。
+
+        注意两个边界：
+        1. ``status`` 除了"已成立"，还有"已成立（量能偏大）"这类带括注的变体，
+           所以用 ``startswith`` 而不是精确相等——否则量能偏大的 ST 会被回测静默丢掉；
+        2. 最后一根 K 线上的事件没有"次日"，``confirm_date`` 为空视为尚未可交易。
         """
-        return self.status == "已成立" and bool(self.confirm_date)
+        return self.status.startswith("已成立") and bool(self.confirm_date)
+
+    @property
+    def is_invalidated(self) -> bool:
+        """事件是否已被后续结构否掉（如破位后的 ST/Test/LPS）。"""
+        return self.status == "已失效"
 
 
 @dataclass
@@ -222,7 +232,8 @@ class WyckoffView:
     resistance: float = 0.0
     bias: str = "中性"
 
-    # ---- 事件序列（按时间排序，已成立的才进 events）
+    # ---- 事件序列（按时间排序：含已成立、待确认、量能偏大、已失效——状态见 status 字段，
+    #      视图层负责把"已失效"画成灰色并标注，不能只挑"已成立"的传进来）
     events: list[WyckoffEvent] = field(default_factory=list)
     missing_events: list[str] = field(default_factory=list)   # 序列里还缺哪一环
     next_watch: list[str] = field(default_factory=list)       # 下一步该盯的价格/量能条件
@@ -289,6 +300,10 @@ class DailyReport:
     data_source: str = ""
     # 最新一根K线距今天数，用于在报告里标注"数据截至"
     data_lag_days: int = 0
+    # 新浪实时快照（原样保存，视图层展示；空 dict 表示没取到）
+    quote: dict[str, Any] = field(default_factory=dict)
+    # 快照与日K收盘的一致性说明（不一致时提醒"最后一根日K可能没更新"）
+    quote_note: str = ""
 
     @property
     def last_bar(self) -> Bar:

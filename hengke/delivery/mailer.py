@@ -12,6 +12,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from .. import constants
+from ..utils import mask_secret
 
 
 def send_report(
@@ -57,7 +58,6 @@ def send_report(
         )
 
     host = email_config["smtp_host"]
-    host = email_config["smtp_host"]
     port = int(email_config.get("smtp_port", 465))
     use_ssl = bool(email_config.get("use_ssl", True))
 
@@ -69,6 +69,8 @@ def send_report(
             candidates.append(fallback)
 
     errors: list[str] = []
+    # 异常文本会进日志、也可能进"告警微信"，授权码绝不能原样出现
+    secret = str(email_config.get("password") or "")
     for candidate_port, candidate_ssl in candidates:
         try:
             if candidate_ssl:
@@ -82,7 +84,10 @@ def send_report(
                     server.login(email_config["username"], email_config["password"])
                     server.send_message(message)
         except Exception as exc:            # noqa: BLE001 - 换下一个端口继续试
-            errors.append(f"{candidate_port}: {type(exc).__name__} {exc}")
+            detail = f"{candidate_port}: {type(exc).__name__} {exc}"
+            if secret:
+                detail = detail.replace(secret, mask_secret(secret))
+            errors.append(detail)
             continue
         return (
             f"邮件已发送至 {', '.join(recipients)}"

@@ -126,6 +126,11 @@ def _section_header(report: DailyReport, s: dict) -> list:
             f"计价 {report.instrument.currency}　|　数据源：{report.data_source or '腾讯日K'}",
             s["meta"],
         ),
+        *(
+            [_p(report.quote_note, s["meta"])]
+            if getattr(report, "quote_note", "")
+            else []
+        ),
         Spacer(1, 6),
         Table(
             [[_p(report.headline, s["headline"])]],
@@ -246,16 +251,21 @@ def _section_events(report: DailyReport, s: dict) -> list:
         _p("<b>含义 / 要确认什么</b>", s["cell"]),
     ]]
     for event in wyckoff.events:
+        # 已失效事件置灰并划掉价格：破位后的 ST/Test 不能再被当成支撑
+        tint = "#9aa0a6" if event.is_invalidated else "#111827"
+        price_text = (
+            f"<strike>{event.price:,.2f}</strike>" if event.is_invalidated else f"{event.price:,.2f}"
+        )
         cell = (
             f"<b>{event.code}</b> {event.name}<br/>{event.meaning}"
             + (f"<br/><font color='#6b7280'>要确认：{event.observation}</font>" if event.observation else "")
         )
         data.append([
-            _p(f"<b>{event.code}</b><br/><font size=7 color='#6b7280'>{event.name}</font>", s["cell"]),
-            _p(event.date, s["cell"]),
-            _p(f"{event.price:,.2f}", s["cell"]),
-            _p(f"{event.volume_ratio:.2f}×", s["cell"]),
-            _p(event.status, s["cell"]),
+            _p(f"<font color='{tint}'><b>{event.code}</b><br/><font size=7>{event.name}</font></font>", s["cell"]),
+            _p(f"<font color='{tint}'>{event.date}</font>", s["cell"]),
+            _p(f"<font color='{tint}'>{price_text}</font>", s["cell"]),
+            _p(f"<font color='{tint}'>{event.volume_ratio:.2f}×</font>", s["cell"]),
+            _p(f"<font color='{tint}'>{event.status}</font>", s["cell"]),
             _p(cell, s["cell"]),
         ])
 

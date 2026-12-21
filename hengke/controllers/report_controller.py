@@ -17,7 +17,7 @@ from typing import Any
 from .. import constants, config
 from ..models import Bar, DailyReport, Instrument, Position, SatelliteView
 from ..services import data_provider, diff, indicators, plan, quality, roundtable, wyckoff
-from ..utils import now_str, setup_logging
+from ..utils import now_str
 from ..views import html_view, pdf_view
 
 # 只取 logger，不在 import 期配置日志——否则 main 的 --verbose 会被这里的默认配置抢先锁死
@@ -76,10 +76,13 @@ def build_report(
         raise QualityBlockedError(instrument, health.issues)
 
     # ③ 指标（只算一次，后续所有层都复用这一份快照）
-    ind = indicators.compute_indicators(bars, excluded_turnover_dates=quality.abnormal_turnover_dates(bars))
+    abnormal_dates = quality.abnormal_turnover_dates(bars)
+    ind = indicators.compute_indicators(bars, excluded_turnover_dates=abnormal_dates)
 
-    # ④ 结构判定
-    wyckoff_view = wyckoff.analyze_wyckoff(bars, ind)
+    # ④ 结构判定（异常成交额日期一路透传，脏量能不允许触发 SC/SOS）
+    wyckoff_view = wyckoff.analyze_wyckoff(
+        bars, ind, excluded_turnover_dates=abnormal_dates
+    )
 
     # ⑤ 持仓
     position = Position(
@@ -109,9 +112,13 @@ def build_report(
         headline=headline,
     )
 
-    # ⑧ 实时快照（失败返回 {}，只影响页眉的数据源标注）
+    # ⑧ 实时快照：不是"调用了就算用上了"——快照必须真的进报告，并且参与校验
+    #    （收盘价与快照最新价严重背离，说明最后一根日K可能是错的或还没更新）
     quote = data_provider.fetch_quote_snapshot(instrument)
-    data_source = "腾讯日K" + (" + 新浪实时快照" if quote else "")
+    quote_note = _quote_note(quote, ind.close)
+    # 页眉如实写口径：腾讯 day 接口返回**不复权**价格，港股分红除权会在K线上留缺口，
+    # 三年持有的年化收益因此会略有低估——这件事必须写在读者看得见的地方。
+    data_source = "腾讯日K（不复权）" + (" + 新浪实时快照（校验）" if quote else "")
 
     # ⑨ 观察标的（创业板指等）：相对强弱必须"与核心标的比"，不是看它自己站在均线上方
     satellite = _build_satellite(instrument, core_bars=bars)
@@ -134,6 +141,8 @@ def build_report(
         quality_level=health.level,
         data_source=data_source,
         data_lag_days=int(meta.get("stale_days") or _lag_days(bars)),
+        quote=quote or {},
+        quote_note=quote_note,
     )
 
     # ⑩ 保存当日快照，供明天比对
@@ -182,6 +191,27 @@ def write_block_notice(instrument: Instrument, issues: list[str]) -> Path:
 
 
 # ---------------------------------------------------------------- 辅助
+def _quote_note(quote: dict[str, Any], last_close: float) -> str:
+    """把新浪快照与最后一根日K对照，给出"能不能信"的一句话。
+
+    两个数据源如果对不上（比如日K还没更新，或分批成交导致收盘价异常），
+    报告里必须说出来——否则页眉写着"已校验"，读者会以为两份数据是一致的。
+    """
+    if not quote or last_close <= 0:
+        return ""
+    snap_price = float(quote.get("close") or 0)
+    if snap_price <= 0:
+        return ""
+    deviation = (snap_price / last_close - 1) * 100
+    stamp = " ".join(
+        item for item in (quote.get("quote_date"), quote.get("quote_time")) if item
+    )
+    head = f"新浪快照 {snap_price:,.2f}（{stamp}），与日K收盘差 {deviation:+.2f}%"
+    if abs(deviation) > 3:
+        return head + "：两源背离超过 3%，最后一根日K可能未更新，操作前请人工确认。"
+    return head + "：两源一致，日K收盘可信。"
+
+
 def _lag_days(bars: list[Bar]) -> int:
     from ..utils import days_between
 

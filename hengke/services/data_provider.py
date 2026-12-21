@@ -83,6 +83,11 @@ def fetch_daily_bars(
         if not cached:
             raise DataUnavailableError(f"{instrument.name} 取数失败且无本地缓存：{exc}") from exc
         bars = _bars_from_cache(cached)
+        if not bars:
+            # 缓存结构合法但里面没有K线：不能落到 bars[-1] 上抛 IndexError
+            raise DataUnavailableError(
+                f"{instrument.name} 本地缓存里没有可用的K线，且联网失败：{exc}"
+            ) from exc
         stale_days = _staleness_days(bars)
         if stale_days > constants.CACHE_MAX_STALE_DAYS:
             raise DataUnavailableError(

@@ -46,8 +46,12 @@ class WyckoffScan:
 
 
 # ================================================================ 对外主函数
-def scan(bars: list[Bar]) -> WyckoffScan:
-    """在最近 WYCKOFF_WINDOW 根日线上识别事件并推断所处阶段。"""
+def scan(bars: list[Bar], *, excluded_turnover_dates: set[str] | None = None) -> WyckoffScan:
+    """在最近 WYCKOFF_WINDOW 根日线上识别事件并推断所处阶段。
+
+    ``excluded_turnover_dates``：成交额被判定为异常的日期。这些日子的量能不可信，
+    不能拿来触发 SC / Test / SOS（一条脏成交额足以伪造一次"放量高潮"）。
+    """
     scan_result = WyckoffScan()
     if len(bars) < 40:
         scan_result.phase_code = "数据不足"
@@ -55,12 +59,30 @@ def scan(bars: list[Bar]) -> WyckoffScan:
         scan_result.detail = "日线数量不足，无法做威科夫结构判定。"
         return scan_result
 
-    volumes = relative_volume(bars)                  # 与 bars 等长的相对量能
+    volumes = relative_volume(bars, excluded_dates=excluded_turnover_dates)
     window_start = max(0, len(bars) - constants.WYCKOFF_WINDOW)
 
     # ---------------- ① 抛售高潮 SC：创新低 + 大跌 + 不缩量
     sc_index = _find_selling_climax(bars, volumes, window_start)
     if sc_index is None:
+        # 没有 SC 不等于"没有结构可讲"：如果已经出现放量破位的 SOW，
+        # 现在处在派发结束后的 Markdown 段，这本身就是**偏空**结论。
+        # 旧版在这里直接 return Phase A，导致"只有 SOW、没有 SC"的偏空路径永远不可达。
+        sow_index = _find_sow(bars, volumes, None)
+        if sow_index is not None:
+            scan_result.events.append(_build_sow_event(bars, volumes, sow_index))
+            scan_result.tr_low = min(bar.low for bar in bars[-constants.RANGE_MID:])
+            scan_result.tr_high = max(bar.high for bar in bars[-constants.RANGE_MID:])
+            scan_result.tr_start = bars[-constants.RANGE_MID].date
+            scan_result.tr_end = bars[-1].date
+            _attach_confirm_dates(scan_result.events, bars)
+            _classify_phase(scan_result, bars, volumes, None, None, None, None, None)
+            scan_result.support, scan_result.resistance = _support_resistance(
+                bars, _tradable_events(scan_result.events), scan_result.tr_low, scan_result.tr_high
+            )
+            scan_result.volume_facts = _volume_facts(bars, volumes, constants.RANGE_MID)
+            return scan_result
+
         scan_result.phase_code = "Phase A"
         scan_result.phase_label = "下跌（尚未出现抛售高潮）"
         scan_result.detail = "窗口内没有出现'大跌 + 放量 + 创新低'的抛售高潮，趋势仍在下跌段。"
@@ -247,38 +269,48 @@ def scan(bars: list[Bar]) -> WyckoffScan:
     # ---------------- ⑧ 上一段的弱势信号 SOW（解释"为什么会跌到这里"）
     sow_index = _find_sow(bars, volumes, sc_index)
     if sow_index is not None:
-        sow_bar = bars[sow_index]
-        scan_result.events.append(
-            WyckoffEvent(
-                code="SOW",
-                name="弱势信号",
-                date=sow_bar.date,
-                price=sow_bar.close,
-                volume_ratio=round(volumes[sow_index], 2),
-                phase="下跌段",
-                status="已成立",
-                meaning=(
-                    f"当日跌 {sow_bar.pct_chg:.2f}%、量能 {volumes[sow_index]:.2f} 倍并跌破前低 "
-                    f"{sow_bar.close:,.2f}，是上一段区间（派发）结束的标志，"
-                    "也是这轮从高位一路下来的起点。"
-                ),
-                observation="SOW 之后直到 SC 出现之前，都只能算下跌段，不构成买点。",
-            )
-        )
+        scan_result.events.append(_build_sow_event(bars, volumes, sow_index))
 
     # ---------------- 排序、补全区间与阶段
+    # 顺序很关键：**先**判定结构是否失效（会把 ST/Test/LPS 标成"已失效"），
+    # **再**挑支撑位。旧版先算支撑，导致已经作废的 ST 低点还被当成止损参照。
     scan_result.events.sort(key=lambda event: event.date)
     _attach_confirm_dates(scan_result.events, bars)
     scan_result.tr_low = tr_low
     scan_result.tr_high = tr_high
     scan_result.tr_start = sc_bar.date
     scan_result.tr_end = bars[-1].date
-    scan_result.support, scan_result.resistance = _support_resistance(
-        bars, scan_result.events, tr_low, tr_high
-    )
     _classify_phase(scan_result, bars, volumes, sos_index, lps_index, st_index, test_index, spring_index)
+    scan_result.support, scan_result.resistance = _support_resistance(
+        bars, _tradable_events(scan_result.events), tr_low, tr_high
+    )
     scan_result.volume_facts = _volume_facts(bars, volumes, constants.RANGE_MID)
     return scan_result
+
+
+def _build_sow_event(bars: list[Bar], volumes: list[float], sow_index: int) -> WyckoffEvent:
+    """构造 SOW 事件（两条路径共用：有 SC 的"前情回顾"、无 SC 的 Markdown 判定）。"""
+    sow_bar = bars[sow_index]
+    return WyckoffEvent(
+        code="SOW",
+        name="弱势信号",
+        date=sow_bar.date,
+        price=sow_bar.close,
+        volume_ratio=round(volumes[sow_index], 2),
+        phase="下跌段",
+        status="已成立",
+        meaning=(
+            f"当日跌 {sow_bar.pct_chg:.2f}%、量能是 20 日均量的 {volumes[sow_index]:.2f} 倍"
+            f"并跌破前低 {sow_bar.close:,.2f}，是上一段区间（派发）结束的标志，"
+            "也是这轮从高位一路下来的起点。"
+        ),
+        observation="SOW 之后直到 SC 出现之前，都只能算下跌段，不构成买点。",
+    )
+
+
+def _tradable_events(events: list[WyckoffEvent]) -> list[WyckoffEvent]:
+    """还站得住的事件：已失效的不再参与支撑/阻力计算。"""
+    return [event for event in events if not event.is_invalidated]
 
 
 # ================================================================ 量能工具
@@ -298,18 +330,34 @@ def _attach_confirm_dates(events: list[WyckoffEvent], bars: list[Bar]) -> None:
         event.confirm_date = bars[index + 1].date
 
 
-def relative_volume(bars: list[Bar], window: int = constants.VOLUME_SLOW) -> list[float]:
+def relative_volume(
+    bars: list[Bar],
+    window: int = constants.VOLUME_SLOW,
+    *,
+    excluded_dates: set[str] | None = None,
+) -> list[float]:
     """每根 K 线的量 ÷ 此前 window 日均量（含当日），1.0 = 与常态持平。
 
     这是威科夫"努力（成交量）与结果（价格位移）"比较的基准尺，
     比绝对成交额可靠：不同标的、不同时期的量级都能放在同一把尺子上比。
+
+    ``excluded_dates`` 里的日子（成交额异常）既不计入均量，自身也返回 1.0
+    （= "这一天量能无信息"），避免一条脏数据伪造出 SC/SOS。
     """
+    excluded = excluded_dates or set()
     values: list[float] = []
     for index, bar in enumerate(bars):
         start = max(0, index - window + 1)
-        window_bars = bars[start : index + 1]
-        average = sum(item.turnover_raw for item in window_bars) / len(window_bars)
-        values.append(bar.turnover_raw / average if average else 1.0)
+        usable = [
+            item.turnover_raw
+            for item in bars[start : index + 1]
+            if item.date not in excluded
+        ]
+        average = sum(usable) / len(usable) if usable else 0.0
+        if bar.date in excluded or not average:
+            values.append(1.0)
+            continue
+        values.append(bar.turnover_raw / average)
     return values
 
 
@@ -437,16 +485,19 @@ def _find_lps(
     return None
 
 
-def _find_sow(bars: list[Bar], volumes: list[float], sc_index: int) -> int | None:
+def _find_sow(bars: list[Bar], volumes: list[float], sc_index: int | None) -> int | None:
     """SOW：SC 之前**第一次**放量跌破前低的下跌——上一段区间（派发）结束的标志。
 
     取"第一次"而不是"最后一次"：威科夫的 SOW 指的是区间被向下打破的那一刻，
     之后连续的下跌属于 Markdown 段，不应该重复记成事件。
+
+    ``sc_index is None`` 时在整个窗口里找：用于"还没有 SC、但已经出现 SOW"的 Markdown 判定。
     """
     start = max(constants.RANGE_MID, len(bars) - constants.WYCKOFF_WINDOW)
+    end = sc_index if sc_index is not None else len(bars)
     best_index: int | None = None
     best_score = 0.0
-    for index in range(start, sc_index):
+    for index in range(start, end):
         bar = bars[index]
         # 用 60 日低点当"上一段区间的下沿"：只有真正打破前一段箱体的那根才算 SOW
         prior_lows = [item.low for item in bars[max(0, index - 60) : index]]

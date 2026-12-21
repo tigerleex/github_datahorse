@@ -41,6 +41,13 @@ class QualityReport:
     def warns(self) -> bool:
         return self.level == "WARN"
 
+    def __iter__(self):
+        """允许 `for issue in check_quality(bars)` 这种旧写法继续工作。"""
+        return iter(self.issues)
+
+    def __len__(self) -> int:
+        return len(self.issues)
+
 
 def assess_quality(
     bars: list[Bar],
@@ -91,9 +98,14 @@ def assess_quality(
     return QualityReport(level="WARN" if issues else "OK", issues=issues)
 
 
-def check_quality(bars: list[Bar], *, min_bars: int = constants.QUALITY_MIN_BARS) -> list[str]:
-    """兼容旧调用：只要问题清单。新代码请用 :func:`assess_quality`。"""
-    return assess_quality(bars, min_bars=min_bars).issues
+def check_quality(bars: list[Bar], *, min_bars: int = constants.QUALITY_MIN_BARS) -> QualityReport:
+    """兼容旧调用。
+
+    旧版返回 ``list[str]``，把 ``level`` 丢掉了——外部旧调用方拿到一屏问题清单，
+    却不知道其中某条其实是 BLOCK。这里返回完整 :class:`QualityReport`，
+    它本身可迭代（迭代出 issues），所以 `for x in check_quality(...)` 的老写法仍然成立。
+    """
+    return assess_quality(bars, min_bars=min_bars)
 
 
 def abnormal_turnover_dates(bars: list[Bar], lookback: int = 20) -> set[str]:
@@ -118,8 +130,12 @@ def abnormal_turnover_dates(bars: list[Bar], lookback: int = 20) -> set[str]:
 
 # ================================================================ 各项检查
 def _check_ohlc_integrity(bars: list[Bar]) -> Iterable[str]:
-    """OHLC 自洽性：最高 ≥ 最低、收盘/开盘落在 [最低, 最高] 内、价格为正。"""
-    for bar in bars[-60:]:
+    """OHLC 自洽性：最高 ≥ 最低、收盘/开盘落在 [最低, 最高] 内、价格为正。
+
+    检查**全部** bars，而不是最近 60 根：指标最多要用 250 根（年线/250日分位），
+    只查最近 60 根等于"第 61~250 根里的脏数据直接进指标"。
+    """
+    for bar in bars:
         if bar.low <= 0 or bar.high <= 0 or bar.close <= 0:
             return [f"{bar.date} 出现非正价格（开 {bar.open} 收 {bar.close}），数据不可用。"]
         if bar.high < bar.low:
@@ -141,7 +157,11 @@ def _check_turnover_outliers(bars: list[Bar]) -> Iterable[str]:
 
 
 def _check_price_jumps(bars: list[Bar]) -> Iterable[str]:
-    """单日涨跌幅超过阈值（指数极少出现，出现多为数据错误）。"""
+    """单日涨跌幅超过阈值（指数极少出现，出现多为数据错误）。
+
+    只查最近 60 根：真实市场也有 -17% 的崩盘日（如 2025-04-07），
+    把三年前的这种日子每天重报一遍，只会训练用户忽略告警。
+    """
     threshold = constants.QUALITY_MAX_DAILY_JUMP_PCT
     jumps = [bar for bar in bars[-60:] if abs(bar.pct_chg) > threshold]
     if jumps:

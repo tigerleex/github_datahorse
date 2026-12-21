@@ -15,12 +15,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import constants
 from .utils import read_json
+
+logger = logging.getLogger("hengke")
 
 
 class ConfigError(RuntimeError):
@@ -120,6 +123,10 @@ def _with_defaults(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _validate(settings: dict[str, Any], *, source: str) -> None:
+    # 顶层多出来的键只警告不阻断：`_说明` 这类注释字段很常见
+    for key in set(settings) - set(_KNOWN_KEYS):
+        logger.warning("%s 顶层有未识别的键：%s（已忽略）", source, key)
+
     for section, known in _KNOWN_KEYS.items():
         value = settings.get(section, {})
         if not isinstance(value, dict):
@@ -131,23 +138,43 @@ def _validate(settings: dict[str, Any], *, source: str) -> None:
                 f"可用字段：{', '.join(sorted(known))}"
             )
 
-    report = settings["report"]
-    if float(report["cache_ttl_hours"]) <= 0:
+    # 类型错误统一转成 ConfigError：对外只有一种"配置不可用"的异常，
+    # 调用方不需要同时接 ValueError / TypeError / KeyError 三种。
+    try:
+        report = settings["report"]
+        cache_ttl_hours = float(report["cache_ttl_hours"])
+        history_bars = int(report["history_bars"])
+
+        portfolio = settings["portfolio"]
+        drawdown_ratio = float(portfolio["drawdown_ratio"])
+        position_units = float(portfolio["position_units"])
+        planned_add_units = float(portfolio["planned_add_units"])
+        instrument_key = str(portfolio["instrument"])
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{source} 的字段类型不对：{exc}") from exc
+
+    if cache_ttl_hours <= 0:
         raise ConfigError("report.cache_ttl_hours 必须大于 0")
-    if int(report["history_bars"]) < constants.RANGE_LONG:
+    if history_bars < constants.RANGE_LONG:
         raise ConfigError(
             f"report.history_bars 至少为 {constants.RANGE_LONG}，否则长期分位/年线算不出来"
         )
 
-    portfolio = settings["portfolio"]
-    if not -1.0 <= float(portfolio["drawdown_ratio"]) <= 5.0:
+    if not -1.0 <= drawdown_ratio <= 5.0:
         raise ConfigError("portfolio.drawdown_ratio 应在 [-1, 5] 之间（-0.2 表示浮亏 20%）")
-    if float(portfolio["position_units"]) <= 0 or float(portfolio["planned_add_units"]) < 0:
+    if position_units <= 0 or planned_add_units < 0:
         raise ConfigError("portfolio.position_units 必须为正，planned_add_units 不能为负")
 
+    cost_price = settings["portfolio"].get("cost_price")
+    if cost_price not in (None, "", 0):
+        try:
+            float(cost_price)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"portfolio.cost_price 必须是数字或 null：{exc}") from exc
+
     known_instruments = {item["key"] for item in constants.WATCHLIST}
-    if str(portfolio["instrument"]) not in known_instruments:
+    if instrument_key not in known_instruments:
         raise ConfigError(
-            f"portfolio.instrument={portfolio['instrument']} 不在 WATCHLIST 中；"
+            f"portfolio.instrument={instrument_key} 不在 WATCHLIST 中；"
             f"可选：{', '.join(sorted(known_instruments))}"
         )

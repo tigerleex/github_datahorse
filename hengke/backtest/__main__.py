@@ -17,9 +17,7 @@ from .. import constants
 from ..controllers.report_controller import build_instrument
 from ..services import data_provider
 from ..utils import now_str, setup_logging
-from .engine import RunConfig, run_backtest
-
-logger = setup_logging()
+from .engine import RULE_COMPARISON, RunConfig, run_backtest
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -38,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
 
     args = parse_args(argv)
+    setup_logging()          # 放在 main 里：import 期配置日志会吃掉外层的 --verbose
     out_dir = constants.PROJECT_ROOT / "data" / "backtest"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -98,6 +97,11 @@ def _render_markdown(name: str, bars, result) -> str:
             f"{metrics.max_drawdown * 100:.1f}% | {metrics.sharpe:.2f} | {metrics.calmar:.2f} |"
         )
 
+    lines += ["", "## 规则对照表（日报 vs 回测）", "",
+              "| 规则 | 日报计划 | 回测实现 |", "|---|---|---|"]
+    for rule, daily, backtest in RULE_COMPARISON:
+        lines.append(f"| {rule} | {daily} | {backtest} |")
+
     lines += ["", "## 交易流水", "", "| 日期 | 动作 | 价格 | 份数 | 金额 | 理由 |", "|---|---|---:|---:|---:|---|"]
     for trade in result.trades:
         lines.append(
@@ -127,12 +131,14 @@ def _to_json(result) -> dict:
             "tranche_weights": list(result.config.tranche_weights),
             "breakout_weight": result.config.breakout_weight,
             "fee_rate": result.config.fee_rate,
+            "warmup_bars": result.config.warmup_bars,
             "structure_exit": result.config.structure_exit,
             "stop_loss_pct": result.config.stop_loss_pct,
         },
         "metrics": result.metrics.to_dict(),
         "benchmarks": {name: metrics.to_dict() for name, metrics in result.benchmarks.items()},
         "trades": [trade.__dict__ for trade in result.trades],
+        "trade_pnls": result.trade_pnls,
         "equity_curve": result.equity_curve,
     }
 

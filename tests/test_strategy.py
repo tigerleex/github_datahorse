@@ -123,4 +123,8 @@ def test_backtest_reduces_drawdown_in_a_crash():
     closes = [100.0] * 130 + [100 - 0.5 * step for step in range(1, 80)]
     bars = make_bars(closes)
     result = run_backtest(bars, RunConfig(warmup_bars=130))
-    assert result.metrics.max_drawdown >= result.benchmarks["买入持有（同一段区间）"].max_drawdown
+    # 基准名会随口径调整（例如补上"含一次买入成本"），这里按前缀取，避免测试写死文案
+    buy_hold = next(
+        metrics for name, metrics in result.benchmarks.items() if name.startswith("买入持有")
+    )
+    assert result.metrics.max_drawdown >= buy_hold.max_drawdown

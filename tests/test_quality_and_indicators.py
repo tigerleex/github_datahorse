@@ -91,3 +91,24 @@ def test_quality_blocks_on_zero_price():
 def test_flat_bars_fixture_is_self_consistent():
     bars = flat_bars(5)
     assert all(bar.high >= bar.low for bar in bars)
+
+
+def test_ohlc_checked_beyond_the_last_60_bars():
+    """第 61~250 根的坏数据也必须 BLOCK：指标要用到它们。"""
+    bars = make_bars([100.0 + (index % 3) for index in range(260)])
+    bad_index = len(bars) - 120                    # 落在"最近 60 根之外"
+    bars[bad_index].close = bars[bad_index].high + 10
+
+    report = quality.assess_quality(bars, today=bars[-1].date)
+    assert report.level == "BLOCK"
+    assert "不自洽" in report.issues[0]
+
+
+def test_check_quality_exposes_level():
+    """兼容函数也要暴露 BLOCK，否则旧调用方完全感知不到"今天不该出建议"。"""
+    bars = make_bars([100.0, 101.0, 102.0])
+    bars[-1].low = -1.0
+    result = quality.check_quality(bars)
+    assert result.level == "BLOCK"
+    # 旧写法 `for issue in check_quality(...)` 仍然可用
+    assert list(result)

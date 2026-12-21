@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from .. import constants
 from ..delivery import mailer, wechat
 from ..models import DailyReport
 from ..services.plan import nearest_tranche

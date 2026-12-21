@@ -15,6 +15,7 @@ from __future__ import annotations
 import requests
 
 from .. import constants
+from ..utils import mask_secret
 
 
 def push_summary(wechat_config: dict, *, title: str, content: str) -> str:
@@ -32,7 +33,13 @@ def push_summary(wechat_config: dict, *, title: str, content: str) -> str:
             return _push_wecom(wechat_config, title, content)
         return f"未知的微信通道：{channel or '(空)'}，可选 serverchan / pushplus / wecom_webhook。"
     except Exception as exc:                # noqa: BLE001
-        return f"微信推送失败：{type(exc).__name__}: {exc}"
+        # 异常里可能带完整 webhook URL（含 key），日志与告警里必须脱敏
+        detail = f"{type(exc).__name__}: {exc}"
+        for key_name in ("webhook_url", "serverchan_key", "pushplus_token"):
+            secret = str(wechat_config.get(key_name) or "")
+            if secret:
+                detail = detail.replace(secret, mask_secret(secret))
+        return f"微信推送失败：{detail}"
 
 
 # ---------------------------------------------------------------- 各通道实现

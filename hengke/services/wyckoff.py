@@ -52,9 +52,17 @@ _EVENT_KIND = {
 }
 
 
-def analyze_wyckoff(bars: list[Bar], ind: IndicatorSnapshot) -> WyckoffView:
-    """输出阶段、事件序列、关键价位、图表解读与操作含义。"""
-    result = wyckoff_events.scan(bars)
+def analyze_wyckoff(
+    bars: list[Bar],
+    ind: IndicatorSnapshot,
+    *,
+    excluded_turnover_dates: set[str] | None = None,
+) -> WyckoffView:
+    """输出阶段、事件序列、关键价位、图表解读与操作含义。
+
+    ``excluded_turnover_dates`` 一路透传给事件识别：成交额异常的日期不能触发事件。
+    """
+    result = wyckoff_events.scan(bars, excluded_turnover_dates=excluded_turnover_dates)
 
     return WyckoffView(
         phase=result.phase_label,

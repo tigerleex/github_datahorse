@@ -40,14 +40,38 @@ function Write-Log([string]$text) {
 # ---------------- 单实例锁
 $LockPath = Join-Path $ProjectRoot 'data\logs\run.lock'
 $lockStream = $null
-try {
-    $lockStream = [System.IO.File]::Open($LockPath, 'CreateNew', 'Write', 'None')
+$StaleLockHours = 6      # 超过这个时长还挂着的锁，视为上次进程崩溃留下的
+
+function Open-Lock {
+    param([string]$Path)
+    $stream = [System.IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
     $bytes = [System.Text.Encoding]::UTF8.GetBytes("pid=$PID")
-    $lockStream.Write($bytes, 0, $bytes.Length)
-    $lockStream.Flush()
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+    return $stream
+}
+
+try {
+    $lockStream = Open-Lock -Path $LockPath
 } catch {
-    Write-Log "`r`n===== skip $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')：已有实例在运行 ====="
-    exit 0
+    # 锁文件存在：先判断是"真的在跑"还是"上次崩了留下的"
+    $ageHours = 0
+    if (Test-Path $LockPath) {
+        $ageHours = ((Get-Date) - (Get-Item $LockPath).LastWriteTime).TotalHours
+    }
+    if ($ageHours -ge $StaleLockHours) {
+        Write-Log "`r`n===== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')：发现陈旧锁（$([math]::Round($ageHours,1)) 小时），判定上次异常退出，接管运行 ====="
+        Remove-Item $LockPath -Force -ErrorAction SilentlyContinue
+        try {
+            $lockStream = Open-Lock -Path $LockPath
+        } catch {
+            Write-Log "`r`n===== skip：陈旧锁清理后仍无法获取锁，放弃本次运行 ====="
+            exit 1
+        }
+    } else {
+        Write-Log "`r`n===== skip $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')：已有实例在运行（锁 $([math]::Round($ageHours,1)) 小时） ====="
+        exit 0
+    }
 }
 
 # ---------------- 解释器定位（按优先级，不写死用户名）

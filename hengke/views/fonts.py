@@ -4,9 +4,10 @@
 注册一次即可，重复调用是幂等的。
 
 为什么要返回字体名而不是只"注册"：
-reportlab 的样式必须引用**真实注册过**的名字。旧版把名字写死成 "MSYH"，
-一旦回退到黑体却仍按 "MSYH" 建样式，就会在换机器（没有微软雅黑）时直接生成失败，
-或在全部字体都缺失时静默产出乱码。
+reportlab 的样式必须引用**真实注册过**的名字。旧版把回退字体注册成常量名 "MSYH"，
+再用 "MSYH" 建样式——这条路其实能跑；真正的问题是**两处重复实现**，
+且全部候选都失败时静默降级成 Helvetica（中文全变方框）却没有任何告警。
+现在改成：唯一实现 + 返回真实字体名 + 失败明确告警。
 """
 
 from __future__ import annotations
@@ -22,15 +23,15 @@ logger = logging.getLogger("hengke")
 FONT_NAME = "MSYH"
 FONT_BOLD = "MSYH-Bold"
 
-# 候选字体组：(常规, 粗体)。按优先级排列，先 Windows 自带，再 Linux/macOS 常见字体
-_FONT_CANDIDATES: list[tuple[tuple[str, str, int], tuple[str, str, int]]] = [
-    (("msyh.ttc", "/c/Windows/Fonts/msyh.ttc", 0), ("msyhbd.ttc", "/c/Windows/Fonts/msyhbd.ttc", 0)),
-    (("simhei.ttf", "/c/Windows/Fonts/simhei.ttf", 0), ("simhei.ttf", "/c/Windows/Fonts/simhei.ttf", 0)),
-    (("simsun.ttc", "/c/Windows/Fonts/simsun.ttc", 0), ("simsun.ttc", "/c/Windows/Fonts/simsun.ttc", 0)),
-    (("NotoSansCJK", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
-     ("NotoSansCJK-Bold", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 0)),
-    (("PingFang", "/System/Library/Fonts/PingFang.ttc", 0),
-     ("PingFang", "/System/Library/Fonts/PingFang.ttc", 0)),
+# 候选字体组：(常规 (路径, ttc 子字体序号), 粗体 (路径, ttc 子字体序号))。
+# 只留"路径 + 序号"：注册时统一用 FONT_NAME / FONT_BOLD，候选里的显示名从来没用上。
+_FONT_CANDIDATES: list[tuple[tuple[str, int], tuple[str, int]]] = [
+    (("/c/Windows/Fonts/msyh.ttc", 0), ("/c/Windows/Fonts/msyhbd.ttc", 0)),
+    (("/c/Windows/Fonts/simhei.ttf", 0), ("/c/Windows/Fonts/simhei.ttf", 0)),
+    (("/c/Windows/Fonts/simsun.ttc", 0), ("/c/Windows/Fonts/simsun.ttc", 0)),
+    (("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 0)),
+    (("/System/Library/Fonts/PingFang.ttc", 0), ("/System/Library/Fonts/PingFang.ttc", 0)),
 ]
 
 _registered: tuple[str, str] | None = None
@@ -47,13 +48,13 @@ def ensure_fonts() -> tuple[str, str]:
         return _registered
 
     for normal, bold in _FONT_CANDIDATES:
-        normal_path = _resolve(normal[1])
-        bold_path = _resolve(bold[1])
+        normal_path = _resolve(normal[0])
+        bold_path = _resolve(bold[0])
         if not normal_path or not bold_path:
             continue
         try:
-            pdfmetrics.registerFont(TTFont(FONT_NAME, str(normal_path), subfontIndex=normal[2]))
-            pdfmetrics.registerFont(TTFont(FONT_BOLD, str(bold_path), subfontIndex=bold[2]))
+            pdfmetrics.registerFont(TTFont(FONT_NAME, str(normal_path), subfontIndex=normal[1]))
+            pdfmetrics.registerFont(TTFont(FONT_BOLD, str(bold_path), subfontIndex=bold[1]))
         except Exception as exc:            # noqa: BLE001 - 换下一组字体继续试
             logger.debug("字体 %s 注册失败：%s", normal_path, exc)
             continue

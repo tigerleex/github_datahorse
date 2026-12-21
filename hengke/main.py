@@ -13,11 +13,19 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import constants
+from . import config, constants
 from .controllers import delivery_controller, report_controller
 from .services import data_provider
 from .utils import setup_logging
 from .views import console_view
+
+# 退出码严重度：数值越大越严重（多标的循环时取最大的那个）
+SEVERITY = {0: 0, 1: 1, 2: 2, 3: 3}
+
+
+def _worse(current: int, candidate: int) -> int:
+    """返回两者中更严重的退出码。"""
+    return candidate if SEVERITY.get(candidate, 1) > SEVERITY.get(current, 0) else current
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -26,8 +34,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--symbols",
-        default=constants.CORE_INSTRUMENT_KEY,
-        help=f"要生成报告的标的 key，逗号分隔（可选：{', '.join(i['key'] for i in constants.WATCHLIST)}）",
+        default=None,
+        help=(
+            "要生成报告的标的 key，逗号分隔（默认取 config/settings.json 的 portfolio.instrument；"
+            f"可选：{', '.join(i['key'] for i in constants.WATCHLIST)}）"
+        ),
     )
     parser.add_argument("--refresh", action="store_true", help="忽略缓存，强制重新下载行情")
     parser.add_argument("--no-deliver", action="store_true", help="只生成报告，不发邮件/微信")
@@ -52,8 +63,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     logger = setup_logging(args.verbose)
     settings = report_controller.load_settings()
-    symbols = [item.strip() for item in args.symbols.split(",") if item.strip()]
 
+    # 默认标的来自配置（portfolio.instrument），CLI 显式传 --symbols 时以 CLI 为准。
+    # 旧版这里写死 constants.CORE_INSTRUMENT_KEY，配置里的 instrument 校验了却永远不生效。
+    default_symbol = config.portfolio_options(settings).instrument
+    symbols = [
+        item.strip() for item in (args.symbols or default_symbol).split(",") if item.strip()
+    ]
+
+    # 多标的时退出码取"最严重"的那个：旧版被最后一次赋值覆盖，BLOCK 报错可能被后面的成功盖掉
     exit_code = 0
     for symbol in symbols:
         try:
@@ -95,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
                     message="\n".join(f"- {item}" for item in exc.issues),
                 ):
                     print(line)
-            exit_code = 2
+            exit_code = _worse(exit_code, 2)
 
         except data_provider.DataUnavailableError as exc:
             logger.error("取数失败：%s", exc)
@@ -106,11 +124,11 @@ def main(argv: list[str] | None = None) -> int:
                     message=str(exc),
                 ):
                     print(line)
-            exit_code = 3
+            exit_code = _worse(exit_code, 3)
 
         except Exception as exc:            # noqa: BLE001 - 单个标的失败不影响其它标的
             logger.exception("生成 %s 报告失败：%s", symbol, exc)
-            exit_code = 1
+            exit_code = _worse(exit_code, 1)
 
     return exit_code
 

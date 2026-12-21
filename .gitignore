@@ -1,0 +1,21 @@
+# ---- 个人配置：含邮箱授权码 / 微信 key，绝不能提交 ----
+config/settings.json
+
+# ---- 运行期产物：缓存、报告、状态快照、日志 ----
+data/cache/
+data/reports/
+data/html/
+data/logs/
+data/state/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# ---- 编辑器 / 系统 ----
+.vscode/*.log
+Thumbs.db
+desktop.ini

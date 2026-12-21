@@ -1,0 +1,137 @@
+"""通用工具：日志、JSON 读写、HTTP 请求、日期与格式化。
+
+这些是与业务无关的"基础设施"，放在一处，避免各模块各写一套。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from . import constants
+
+
+# ---------------------------------------------------------------- 日志
+def setup_logging(verbose: bool = False) -> logging.Logger:
+    """控制台 + 文件双输出。定时任务运行时靠日志文件排查问题。"""
+    constants.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger("hengke")
+    if logger.handlers:                     # 避免重复添加处理器
+        return logger
+
+    logger.setLevel(logging.DEBUG if verbose else logging.INFO)
+
+    console = logging.StreamHandler()
+    console.setFormatter(logging.Formatter(constants.LOG_FORMAT, constants.LOG_DATE_FORMAT))
+    logger.addHandler(console)
+
+    log_file = constants.LOG_DIR / f"run_{datetime.now():%Y%m}.log"
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
+    file_handler.setFormatter(logging.Formatter(constants.LOG_FORMAT, constants.LOG_DATE_FORMAT))
+    logger.addHandler(file_handler)
+    return logger
+
+
+# ---------------------------------------------------------------- JSON 读写
+def read_json(path: Path, default: Any = None) -> Any:
+    """读 JSON；文件不存在或损坏时返回 default，不抛异常。"""
+    try:
+        with path.open("r", encoding="utf-8") as fp:
+            return json.load(fp)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def write_json(path: Path, payload: Any) -> None:
+    """原子写入：先写临时文件再替换，避免中途断电留下半个坏文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fp:
+        json.dump(payload, fp, ensure_ascii=False, indent=2)
+    tmp.replace(path)
+
+
+# ---------------------------------------------------------------- HTTP
+def http_get(url: str, *, referer: str | None = None, timeout: int | None = None) -> str:
+    """带重试的 GET，返回文本。
+
+    重试的意义：行情接口偶尔抖动，定时任务没人盯着，必须自己能扛一次失败。
+    注意 Referer：新浪行情接口不加它会直接返回 403。
+    """
+    timeout = timeout or constants.HTTP_TIMEOUT
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+    }
+    if referer:
+        headers["Referer"] = referer
+
+    last_error: Exception | None = None
+    for attempt in range(1, constants.HTTP_RETRY + 1):
+        try:
+            response = requests.get(url, headers=headers, timeout=timeout)
+            response.raise_for_status()
+            # 行情接口多为 GBK，但 JSON 部分是 UTF-8，交由调用方按需解码
+            return response.content.decode("utf-8", errors="replace")
+        except Exception as exc:            # noqa: BLE001 - 网络异常种类多，统一兜住重试
+            last_error = exc
+            if attempt < constants.HTTP_RETRY:
+                time.sleep(1.5 * attempt)   # 退避：1.5s、3s
+    raise RuntimeError(f"请求失败（已重试 {constants.HTTP_RETRY} 次）: {url} -> {last_error}")
+
+
+# ---------------------------------------------------------------- 日期
+def today_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def now_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def days_between(date_a: str, date_b: str) -> int:
+    """两个 YYYY-MM-DD 之间相差的自然日数。"""
+    fmt = "%Y-%m-%d"
+    return abs((datetime.strptime(date_b, fmt) - datetime.strptime(date_a, fmt)).days)
+
+
+def is_cache_fresh(fetched_at: str | None, ttl_hours: int) -> bool:
+    """缓存是否仍在有效期内。"""
+    if not fetched_at:
+        return False
+    try:
+        fetched = datetime.strptime(fetched_at, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return False
+    return datetime.now() - fetched < timedelta(hours=ttl_hours)
+
+
+# ---------------------------------------------------------------- 格式化
+def fmt_amount(value: float, currency: str = "HKD") -> str:
+    """把金额格式化成"亿/万亿"，便于阅读。"""
+    unit = "港元" if currency == "HKD" else "元"
+    if value >= 1e12:
+        return f"{value / 1e12:.2f}万亿{unit}"
+    if value >= 1e8:
+        return f"{value / 1e8:.1f}亿{unit}"
+    if value >= 1e4:
+        return f"{value / 1e4:.1f}万{unit}"
+    return f"{value:.0f}{unit}"
+
+
+def fmt_pct(value: float, digits: int = 2) -> str:
+    """百分比，自动带正负号。"""
+    return f"{value:+.{digits}f}%"
+
+
+def fmt_price(value: float, digits: int = 2) -> str:
+    return f"{value:,.{digits}f}"

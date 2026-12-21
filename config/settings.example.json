@@ -1,0 +1,33 @@
+{
+  "_说明": "把本文件复制为 settings.json 后填写真实信息。settings.json 已在 .gitignore 中，不会被提交到 GitHub。",
+  "portfolio": {
+    "instrument": "hstech",
+    "drawdown_ratio": -0.2,
+    "position_units": 1.0,
+    "planned_add_units": 1.0,
+    "cost_price": null
+  },
+  "email": {
+    "enabled": false,
+    "smtp_host": "smtp.qq.com",
+    "smtp_port": 465,
+    "use_ssl": true,
+    "username": "你的邮箱@qq.com",
+    "password": "邮箱授权码，不是登录密码",
+    "sender": "你的邮箱@qq.com",
+    "recipients": [
+      "收件人@qq.com"
+    ]
+  },
+  "wechat": {
+    "enabled": false,
+    "channel": "wecom_webhook",
+    "webhook_url": "",
+    "serverchan_key": "",
+    "pushplus_token": ""
+  },
+  "report": {
+    "cache_ttl_hours": 12,
+    "history_bars": 320
+  }
+}

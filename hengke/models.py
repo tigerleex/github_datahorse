@@ -1,0 +1,218 @@
+"""数据模型层（MVC 中的 M）。
+
+这一层只负责"数据长什么样"，不含任何联网、计算或渲染逻辑。
+好处：换个数据源、换个渲染方式，模型都不用动。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, asdict
+from typing import Any
+
+
+# ================================================================ 市场数据
+@dataclass
+class Instrument:
+    """一个可跟踪的标的（指数/股票）。"""
+
+    key: str                 # 内部唯一键，如 hstech
+    name: str                # 中文名
+    market: str              # hk / cn / us
+    tencent_code: str        # 腾讯行情代码，如 hkHSTECH
+    sina_code: str           # 新浪行情代码
+    currency: str            # HKD / CNY
+    role: str = "core"       # core=核心持仓 / satellite=观察标的
+
+
+@dataclass
+class Bar:
+    """一根日K线。
+
+    turnover_raw 的含义随市场而变（港股接口给成交额、A股接口给成交量），
+    所以程序里只拿它做**相对**比较（量比），不显示绝对金额。
+    """
+
+    date: str
+    open: float
+    close: float
+    high: float
+    low: float
+    turnover_raw: float
+    pct_chg: float = 0.0     # 相对前一交易日收盘的涨跌幅（%）
+
+    @property
+    def amplitude(self) -> float:
+        """当日振幅（%）。"""
+        if self.low <= 0:
+            return 0.0
+        return (self.high - self.low) / self.low * 100
+
+
+@dataclass
+class IndicatorSnapshot:
+    """某一交易日收盘后的一组指标快照。报告里的数字全部来自这里，避免重复计算。"""
+
+    close: float
+    prev_close: float
+    pct_chg: float
+    ma: dict[int, float] = field(default_factory=dict)          # 各周期均线
+    ma_deviation: dict[int, float] = field(default_factory=dict)  # 收盘价相对均线偏离（%）
+    atr: float = 0.0
+    atr_pct: float = 0.0
+    rsi: float = 50.0
+    volume_ratio: float = 1.0         # 近5日均量 / 近20日均量
+    high_short: float = 0.0           # 20日最高
+    low_short: float = 0.0            # 20日最低
+    high_mid: float = 0.0             # 60日最高
+    low_mid: float = 0.0              # 60日最低
+    high_long: float = 0.0            # 250日最高
+    low_long: float = 0.0             # 250日最低
+    position_in_mid_range: float = 0.5   # 在60日箱体中的位置 0..1
+    drawdown_from_long_high: float = 0.0  # 距250日最高点的回撤（%，负值）
+    percentile_long: float = 0.5          # 收盘价在近250日中的分位 0..1
+    consecutive_up: int = 0
+    consecutive_down: int = 0
+    range_width_mid: float = 0.0          # 60日箱体宽度（%）
+    last_5_returns: list[float] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        # JSON 的 key 只能是字符串，均线周期转成字符串
+        data["ma"] = {str(k): v for k, v in self.ma.items()}
+        data["ma_deviation"] = {str(k): v for k, v in self.ma_deviation.items()}
+        return data
+
+
+# ================================================================ 持仓与计划
+@dataclass
+class Position:
+    """持仓状态。
+
+    cost_price 允许为空：为空时按"当前浮亏比例"反推成本价，
+    这样只要告诉我浮亏多少，程序就能自己算出成本线。
+    """
+
+    currency: str
+    drawdown_ratio: float = -0.20     # 当前浮动盈亏比例，-0.20 表示浮亏 20%
+    position_units: float = 1.0       # 现有底仓，按"份"计
+    planned_add_units: float = 1.0    # 计划用于补仓的总份数
+    cost_price: float | None = None
+
+    def resolve_cost(self, current_price: float) -> float:
+        """确定成本价：优先用配置值，否则由浮亏比例反推。"""
+        if self.cost_price and self.cost_price > 0:
+            return float(self.cost_price)
+        if self.drawdown_ratio >= 0:
+            return current_price
+        return current_price / (1.0 + self.drawdown_ratio)
+
+    def floating_pnl(self, current_price: float) -> float:
+        cost = self.resolve_cost(current_price)
+        if cost <= 0:
+            return 0.0
+        return (current_price - cost) / cost * 100
+
+
+@dataclass
+class Tranche:
+    """一个补仓档位。"""
+
+    label: str
+    trigger_price: float
+    drop_pct: float          # 相对最新收盘的跌幅（%）
+    weight: float            # 占补仓总资金的比例
+    condition: str           # 执行条件说明
+
+
+@dataclass
+class Scenario:
+    """三种走势下的应对。"""
+
+    name: str                # 下跌 / 横盘 / 上涨
+    condition: str           # 触发条件
+    action: str              # 动作
+    detail: str              # 具体价位与份数
+
+
+@dataclass
+class Plan:
+    """当天的完整操作计划。"""
+
+    tranches: list[Tranche] = field(default_factory=list)
+    scenarios: list[Scenario] = field(default_factory=list)
+    today_actions: list[str] = field(default_factory=list)
+    watch_items: list[str] = field(default_factory=list)
+    risk_notes: list[str] = field(default_factory=list)
+
+
+# ================================================================ 圆桌与分析
+@dataclass
+class Opinion:
+    """圆桌会议的单个发言。"""
+
+    persona: str
+    framework: str
+    stance: str              # 偏多 / 中性 / 偏空
+    points: list[str] = field(default_factory=list)
+    one_liner: str = ""
+
+
+@dataclass
+class WyckoffView:
+    """威科夫结构判定结果。"""
+
+    phase: str               # 吸筹 / 上升 / 派发 / 下跌 / 过渡
+    phase_detail: str
+    evidence: list[str] = field(default_factory=list)
+    support: float = 0.0
+    resistance: float = 0.0
+    bias: str = "中性"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class Change:
+    """与昨日方案相比的变化项。"""
+
+    item: str
+    yesterday: str
+    today: str
+    note: str
+
+
+@dataclass
+class SatelliteView:
+    """观察标的（如创业板指）的对比信息。"""
+
+    name: str
+    close: float
+    pct_chg: float
+    ma20_deviation: float
+    drawdown_from_high: float
+    comment: str
+
+
+@dataclass
+class DailyReport:
+    """一份日报的完整数据集合。视图层只读它，不再做任何计算。"""
+
+    report_date: str
+    generated_at: str
+    instrument: Instrument
+    bars: list[Bar]
+    indicators: IndicatorSnapshot
+    wyckoff: WyckoffView
+    position: Position
+    opinions: list[Opinion]
+    plan: Plan
+    changes: list[Change]
+    quality_issues: list[str]
+    satellite: SatelliteView | None
+    headline: str
+    summary_lines: list[str]
+
+    @property
+    def last_bar(self) -> Bar:
+        return self.bars[-1]

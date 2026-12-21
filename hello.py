@@ -2,7 +2,7 @@
 
 print("Hello, GitHub!")
 
-name = "tigerleex"
+name = "tigerleex 这个太麻烦了，试试看"
 print(f"你好，{name}")
 
 for i in range(1, 4):

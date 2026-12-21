@@ -75,14 +75,23 @@ def _push_wecom(config: dict, title: str, content: str) -> str:
     webhook = config.get("webhook_url")
     if not webhook:
         return "企业微信 缺少 webhook_url，已跳过。"
-    # 企业微信 markdown 消息上限 4096 字节，超长会被拒，这里先截断
-    body = f"**{title}**\n{content}"
+    # 企业微信 markdown 消息上限 4096 **字节**，中文一字 3 字节，
+    # 按字节而不是字符截断，否则照样会被 40058 拒收。
+    body = _truncate_bytes(f"**{title}**\n{content}", 3800)
     response = requests.post(
         webhook,
-        json={"msgtype": "markdown", "markdown": {"content": body[:3800]}},
+        json={"msgtype": "markdown", "markdown": {"content": body}},
         timeout=constants.HTTP_TIMEOUT,
     )
     payload = response.json()
     if payload.get("errcode") == 0:
         return "企业微信机器人 推送成功。"
     return f"企业微信 返回异常：{payload}"
+
+
+def _truncate_bytes(text: str, limit: int) -> str:
+    """按 UTF-8 字节数截断，保证不切断半个汉字。"""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text
+    return encoded[:limit].decode("utf-8", errors="ignore") + "…"

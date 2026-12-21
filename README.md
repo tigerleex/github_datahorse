@@ -79,6 +79,10 @@ Copy-Item config\settings.example.json config\settings.json
 notepad config\settings.json
 ```
 
+> 本机已按旧项目（`C:\python_learn\work buddy\get_BSpoint`）的凭据配好并实测通过：
+> **139 邮箱** `smtp.139.com:465` + **企业微信群机器人**。发信端口会按 465 → 994 → 25 自动回退，
+> 手机上开热点时 465 偶发 SSL 握手超时也能发出去。
+
 - `portfolio.drawdown_ratio = -0.2`：当前浮亏 20%，程序据此反推成本线（`现价 / 0.8`）。
   若你已知真实成本价，把 `cost_price` 填上（如 `4553`），浮亏会按真实成本算。
 - `email`：`smtp_host` 常见填法 —— QQ 邮箱 `smtp.qq.com:465`（SSL）、

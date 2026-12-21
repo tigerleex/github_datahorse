@@ -57,21 +57,36 @@ def send_report(
         )
 
     host = email_config["smtp_host"]
+    host = email_config["smtp_host"]
     port = int(email_config.get("smtp_port", 465))
     use_ssl = bool(email_config.get("use_ssl", True))
 
-    try:
-        if use_ssl:
-            context = ssl.create_default_context()
-            with smtplib.SMTP_SSL(host, port, timeout=30, context=context) as server:
-                server.login(email_config["username"], email_config["password"])
-                server.send_message(message)
-        else:
-            with smtplib.SMTP(host, port, timeout=30) as server:
-                server.starttls(context=ssl.create_default_context())
-                server.login(email_config["username"], email_config["password"])
-                server.send_message(message)
-    except Exception as exc:                # noqa: BLE001 - 邮件失败不能拖垮整个流程
-        return f"邮件发送失败：{type(exc).__name__}: {exc}"
+    # 一次不通不代表封了：465 被网络拦时，994（SSL）或 25（STARTTLS）常还能走。
+    # 旧项目 C:\python_learn\work buddy\get_BSpoint 就是这么回退才始终发得出去。
+    candidates = [(port, use_ssl)]
+    for fallback in ((994, True), (25, False)):
+        if fallback not in candidates:
+            candidates.append(fallback)
 
-    return f"邮件已发送至 {', '.join(recipients)}（{constants.PROJECT_ROOT.name}）"
+    errors: list[str] = []
+    for candidate_port, candidate_ssl in candidates:
+        try:
+            if candidate_ssl:
+                context = ssl.create_default_context()
+                with smtplib.SMTP_SSL(host, candidate_port, timeout=30, context=context) as server:
+                    server.login(email_config["username"], email_config["password"])
+                    server.send_message(message)
+            else:
+                with smtplib.SMTP(host, candidate_port, timeout=30) as server:
+                    server.starttls(context=ssl.create_default_context())
+                    server.login(email_config["username"], email_config["password"])
+                    server.send_message(message)
+        except Exception as exc:            # noqa: BLE001 - 换下一个端口继续试
+            errors.append(f"{candidate_port}: {type(exc).__name__} {exc}")
+            continue
+        return (
+            f"邮件已发送至 {', '.join(recipients)}"
+            f"（{host}:{candidate_port}）"
+        )
+
+    return "邮件发送失败（三个端口都试过）：" + "；".join(errors)

@@ -103,7 +103,12 @@ def build_headline(
 
 # ---------------------------------------------------------------- 档位
 def _build_tranches(ind: IndicatorSnapshot) -> list[Tranche]:
-    """向下四档 + 向上一个突破确认档。"""
+    """向下四档 + 向上一个突破确认档。
+
+    权重口径（v4-5）：`weight` 是**占总权益**的比例，
+    已经乘过 `ADD_POOL_SHARE`。之前四档合计 100%、突破档再加 20%，
+    暴露能到 120%——那是拿不存在的钱加仓。
+    """
     tranches: list[Tranche] = []
     for label, drop, weight in zip(
         constants.TRANCHE_LABELS, constants.TRANCHE_DROP_RATIOS, constants.TRANCHE_WEIGHTS
@@ -114,7 +119,7 @@ def _build_tranches(ind: IndicatorSnapshot) -> list[Tranche]:
                 label=label,
                 trigger_price=round(trigger, 2),
                 drop_pct=drop * 100,
-                weight=weight,
+                weight=weight * constants.ADD_POOL_SHARE,
                 condition=(
                     f"收盘价触及 {trigger:,.0f} 且当日未出现跌幅超过 {ind.atr_pct * 2:.0f}% 的恐慌长阴"
                     "（防止接飞刀，第二天再看）"
@@ -164,9 +169,10 @@ def _build_scenarios(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> list[Scena
         condition=f"有效跌破支撑 {support:,.0f}（收盘价低于支撑 1% 以上，且量比 > 1）",
         action="按档执行，不提前、不加倍",
         detail=(
-            f"跌破后等价格进入第一档 {ind.close * (1 + constants.TRANCHE_DROP_RATIOS[0]):,.0f} 再动手，投入补仓资金的 "
-            f"{constants.TRANCHE_WEIGHTS[0] * 100:.0f}%；若单日跌幅超过 {ind.atr_pct * 2:.0f}%，"
-            "当天不买，等次日缩量止跌再买。"
+            f"跌破后等价格进入第一档 {ind.close * (1 + constants.TRANCHE_DROP_RATIOS[0]):,.0f} 再动手，投入"
+            f"总权益的 {constants.TRANCHE_WEIGHTS[0] * constants.ADD_POOL_SHARE * 100:.1f}%"
+            f"（= 补仓池的 {constants.TRANCHE_WEIGHTS[0] * 100:.0f}%）；"
+            f"若单日跌幅超过 {ind.atr_pct * 2:.0f}%，当天不买，等次日缩量止跌再买。"
         ),
     )
     side = Scenario(
@@ -186,7 +192,7 @@ def _build_scenarios(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> list[Scena
         condition=f"收盘站上 MA20 并放量突破 {resistance:,.0f}",
         action="执行突破档，涨到阻力上沿不加",
         detail=(
-            f"突破确认后投入 {constants.BREAKOUT_WEIGHT * 100:.0f}% 的突破档资金；"
+            f"突破确认后投入总权益的 {constants.BREAKOUT_WEIGHT * 100:.0f}%（突破档）；"
             f"若一个月内涨幅超过 {atr * 4 / ind.close * 100:.0f}%，停止任何加仓，"
             "把注意力从'买'转向'是否需要在成本线附近减压'。"
         ),
@@ -296,10 +302,50 @@ def _watch_items(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> list[str]:
     return items
 
 
+def planned_exposure() -> float:
+    """按档位表全部打满时的总权益暴露（补仓池 + 突破档）。
+
+    单独抽出来是为了让"暴露上限"只有一处定义：
+    日报的风险提示、回测的仓位上限、单元测试断言都引用它，
+    否则三处各自维护一个百分比，改一处就会互相打架。
+    """
+    return constants.ADD_POOL_SHARE + constants.BREAKOUT_WEIGHT
+
+
+def exposure_warnings(position_drawdown_pct: float | None = None) -> list[str]:
+    """暴露与预算的硬性校验：越界只提示，不静默。
+
+    为什么不做成"自动缩量"：档位价一旦被程序改写，用户手里的挂单价就对不上，
+    这种"贴心的自动修正"比风险本身更难排查。这里只把冲突说出来。
+    """
+    exposure = planned_exposure()
+    warnings: list[str] = []
+    if exposure > constants.RISK_MAX_EXPOSURE - constants.RISK_CASH_BUFFER_MIN + 1e-9:
+        warnings.append(
+            f"档位表打满需要 {exposure * 100:.0f}% 权益，超过"
+            f"（100% − 现金缓冲 {constants.RISK_CASH_BUFFER_MIN * 100:.0f}%）的上限，"
+            "请调低 ADD_POOL_SHARE 或 BREAKOUT_WEIGHT"
+        )
+    if constants.BREAKOUT_WEIGHT + constants.ADD_POOL_SHARE > constants.RISK_MAX_EXPOSURE:
+        warnings.append("补仓池 + 突破档已超过 100% 权益：突破档不得再按初始资金叠加")
+    return warnings
+
+
 def _risk_notes(ind: IndicatorSnapshot, position: Position, name: str) -> list[str]:
-    return [
-        f"单一标的（{name}）占总资产建议不超过 30%，补仓前先算清楚这个上限。",
+    """风险提示：先讲硬预算（暴露、现金、单笔亏损），再讲标的层面的风险。"""
+    exposure = planned_exposure()
+    cash_left = 1.0 - exposure
+    notes = [
+        f"总暴露上限 {exposure * 100:.0f}%：四档补仓合计 {constants.ADD_POOL_SHARE * 100:.0f}% + "
+        f"突破档 {constants.BREAKOUT_WEIGHT * 100:.0f}%，留 {cash_left * 100:.0f}% 现金做再平衡。"
+        "突破档只能用剩余现金或已实现盈利，不得按初始资金叠加。",
+        f"单笔亏损预算 {constants.RISK_PER_TRADE_MIN_PCT * 100:.1f}%–"
+        f"{constants.RISK_PER_TRADE_MAX_PCT * 100:.1f}%：一笔加仓的价值 × 到结构失效线的距离，"
+        "不应超过组合权益的 1%；止损距离越远，这一笔就要越小。",
+        f"单一标的（{name}）占总资产建议不超过 {constants.RISK_MAX_SINGLE_WEIGHT * 100:.0f}%，"
+        "补仓前先算清楚这个上限（超过只作提示；你的三年持有计划本身就更集中，请自行权衡）。",
         "不使用融资、不借钱补仓：浮亏 20% 时加杠杆，是把回撤放大成爆仓。",
         "港股以港元计价，人民币投资者需考虑汇率波动对最终收益的侵蚀。",
         "三年持有期意味着中途可能再经历一次 30% 以上的回撤，仓位必须让自己睡得着。",
     ]
+    return notes

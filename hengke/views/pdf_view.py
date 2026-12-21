@@ -14,6 +14,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import (
+    CondPageBreak,
     KeepTogether,
     PageBreak,
     Paragraph,
@@ -218,7 +219,7 @@ def _section_chart(report: DailyReport, s: dict) -> list:
         drawing,
         _p(
             "K 线红涨绿跌；灰色虚线框为交易区间（下沿 = SC 抛售高潮最低价，上沿 = AR 自动反弹最高价）；"
-            "绿虚线为回踩支撑，红虚线为区间上沿；①②③…为威科夫事件节点。本图不叠加均线。",
+            "绿虚线为最近一次有效测试的低点（当下证伪线），红虚线为区间上沿；灰圈虚线为事后判失效的节点；①②③…为威科夫事件节点。本图不叠加均线。",
             s["small"],
         ),
     ]
@@ -353,10 +354,14 @@ def _section_roundtable(report: DailyReport, s: dict) -> list:
             _p(body, s["cell"]),
         ])
     return [
+        # 表格如果从页尾开始，会出现"标题和表头孤零零留在页底、五行正文全在下一页"。
+        # 留出至少 90mm 再开这一节，读起来才是一整块。
+        CondPageBreak(90 * mm),
         _p("六、圆桌会议（框架模拟，非真实机构观点）", s["h2"]),
         Table(
             data,
             colWidths=[34 * mm, 14 * mm, 128 * mm],
+            repeatRows=1,
             style=TableStyle(
                 [
                     ("GRID", (0, 0), (-1, -1), 0.4, LINE),

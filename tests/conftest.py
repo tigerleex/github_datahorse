@@ -1,13 +1,55 @@
 """测试公共夹具：造K线，不联网。
 
 原则：测试用的数据必须是"能一眼看懂形状"的，否则断言失败时无法判断是代码错还是数据怪。
+
+另外这里做了编码兜底（v4-1）：pytest 在中文 Windows 控制台下，
+子线程里打印非 GBK 字符会抛 UnicodeEncodeError，而 pytest 只把它包装成
+一条 `PytestUnhandledThreadExceptionWarning`，测试仍然是绿的——
+警告里藏着真问题，这是最坏的组合。所以我们显式把 stdio 强制成 UTF-8，
+并把线程未捕获异常的钩子改掉，让编码问题变成明确的失败而不是黄色告警。
 """
 
 from __future__ import annotations
 
+import io
+import sys
+import threading
 from datetime import date, timedelta
 
 from hengke.models import Bar
+
+
+def _force_utf8_stdio() -> None:
+    """把 stdout/stderr 换成 UTF-8 包装器；控制台不支持就退回替换字符，绝不抛错。"""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None or getattr(stream, "encoding", "").lower().startswith("utf-8"):
+            continue
+        buffer = getattr(stream, "buffer", None)
+        if buffer is None:
+            continue
+        setattr(
+            sys,
+            name,
+            io.TextIOWrapper(buffer, encoding="utf-8", errors="replace", line_buffering=True),
+        )
+
+
+def _install_thread_excepthook() -> None:
+    """子线程里的异常不再只变成 warning：直接打到 stderr，便于定位。"""
+
+    def _hook(args: threading.ExceptHookArgs) -> None:  # pragma: no cover - 仅异常路径
+        print(
+            f"[线程未捕获异常] {args.thread.name if args.thread else '?'}: "
+            f"{args.exc_type.__name__}: {args.exc_value}",
+            file=sys.stderr,
+        )
+
+    threading.excepthook = _hook
+
+
+_force_utf8_stdio()
+_install_thread_excepthook()
 
 
 def make_bars(

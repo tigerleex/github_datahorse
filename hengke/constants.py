@@ -82,18 +82,66 @@ WYCKOFF_SOW_RANGE_WIDTH = 0.12     # SOW 之前必须有横盘区间：近 20 �
 WYCKOFF_SOW_MIN_DROP_PCT = -1.0    # SOW 当日最小跌幅（比 SC 温和：SOW 是破支撑，不是抛售高潮）
 WYCKOFF_SOW_CLOSE_POSITION = 0.40  # SOW 收盘必须落在当日 K 线下方 40%（收在下沿 = 供应赢了）
 
+# ---- v4：事件词汇表补全（PS / PSY / BC / UT / UTAD / LPSY）与判据收紧
+# 为什么补这一组：v3/v4 都指出"只认 SC–AR–ST–SOS"等于把威科夫裁剪成半套。
+# 派发侧没有 BC/UT/UTAD/LPSY，SOW 就成了"凭空出现的下跌"；吸筹侧没有 PS，
+# 就分不清"下跌中继的反抽"和"抛售高潮前的初步支撑"。
+WYCKOFF_PS_VOLUME = 1.50           # PS（初步支撑）：下跌途中第一次放量接货，量能门槛比 SC 更高
+WYCKOFF_PS_DROP_PCT = -1.5         # PS 当日最小跌幅
+WYCKOFF_PS_LOOKBACK = 30           # PS 只在 SC 之前的这些交易日里找（太久远就不是"初步"了）
+
+WYCKOFF_BC_RISE_PCT = 2.0          # BC（买入高潮）单日最小涨幅
+WYCKOFF_BC_VOLUME = 1.50           # BC 量能下限：上涨末端的巨量才是高潮
+WYCKOFF_PSY_VOLUME = 1.30          # PSY（初步供应）：BC 之前第一次放量滞涨/冲高
+WYCKOFF_PSY_RISE_PCT = 1.0         # PSY 当日最小涨幅
+WYCKOFF_BC_RETRACE = 0.30          # BC 之后回落至少要占"进入高潮前那段涨幅"的 30%，
+                                   # 否则只是一次普通新高，不能据此判"派发"
+
+WYCKOFF_UT_VOLUME = 1.20           # UT/UTAD 上冲回落必须有量（无量上冲是试探，不是派发）
+WYCKOFF_UT_CLOSE_POSITION = 0.40   # UT/UTAD 收盘必须落在当日 K 线下沿 40% 以内（冲高失败）
+WYCKOFF_LPSY_VOLUME = 0.90         # LPSY（最后供应点）：反弹缩量，说明买方接不动了
+
+WYCKOFF_SC_VOLUME_STRICT = 1.30    # SC 的"高潮量"门槛：量能到这一档，或收盘落在最低 25% 内
+WYCKOFF_SC_CLOSE_POSITION = 0.25
+WYCKOFF_AR_MIN_BARS = 3            # AR 必须发生在 SC 之后第 3—7 根：太快是噪声，太慢是反弹不是"自动"
+WYCKOFF_AR_MAX_BARS = 7
+WYCKOFF_AR_RETRACE = 0.50
+          # AR 至少收复前期跌幅的 50%，否则只是弱反弹
+WYCKOFF_AR_REF_BARS = 5            # "前期跌幅"的参照高点取 SC 前 5 根的最高价：
+                                   # 用 20 日高点会在暴跌里让 50% 目标永远达不到，AR 永久缺失
+WYCKOFF_ST_VOLUME = 1.00           # ST 量能必须小于 SC 量能 × 该系数（放量回踩说明供应还在）
+WYCKOFF_SPRING_VOLUME = 1.00       # Spring 必须缩量假破：放量破位是真跌
+WYCKOFF_TEST_CLOSE_POSITION = 0.40 # Test 收盘要收在当日 K 线上方 40% 以上（买盘接得住）
+WYCKOFF_SOS_CLOSE_POSITION = 0.60  # SOS 收盘必须在当日 K 线上方 60%（尾盘不回落才算站上）
+WYCKOFF_PHASE_E_NEW_HIGHS = 2      # LPS 之后再创新高多少次，判定进入 Phase E（趋势段）
+
 # 是否在图上叠加均线：默认关闭。均线不属于威科夫工具箱，只作为个人参考的可选叠加。
 CHART_SHOW_MA = False
 
 # ---------------------------------------------------------------- 补仓计划
-# 以"最新收盘价"为基准向下取档，跌到触发价才动手；权重合计 1.0
+# 以"最新收盘价"为基准向下取档，跌到触发价才动手
+# 注意：TRANCHE_WEIGHTS 是"补仓池内部"的比例（合计 1.0），
+# 它乘上 ADD_POOL_SHARE 才是占总权益的比例。分开写是为了：
+# 档位之间的相对轻重要能独立调整，而"补仓池一共占多少"是风险预算的事。
 TRANCHE_DROP_RATIOS: tuple[float, ...] = (-0.08, -0.16, -0.26, -0.36)
 TRANCHE_WEIGHTS: tuple[float, ...] = (0.25, 0.30, 0.30, 0.15)
 TRANCHE_LABELS: tuple[str, ...] = ("第一档", "第二档", "第三档", "第四档")
 
-# 突破确认档：站上 MA20 且放量，用剩余资金的固定比例追加
-BREAKOUT_WEIGHT = 0.20
-BREAKOUT_VOLUME_RATIO = 1.20
+# ---------------------------------------------------------------- 风险预算（v4-5）
+# v3 的口径是"四档合计 100% + 突破档 20%"，理论暴露 120%，
+# 等于用不存在的钱加仓。v4 改成：补仓池 70% + 突破档 20% = 90%，留 10% 现金。
+ADD_POOL_SHARE = 0.70             # 四档向下补仓合计占总权益上限
+BREAKOUT_WEIGHT = 0.20            # 突破确认档占总权益比例
+# 回测起点底仓占比。三项相加必须 = 100%：
+# 底仓 10% + 补仓池 70% + 突破档 20% = 100%，不再出现"120% 暴露"
+BASE_POSITION_SHARE = 0.10
+RISK_MAX_EXPOSURE = 1.00          # 总权益暴露硬上限（不含融资）
+RISK_CASH_BUFFER_MIN = 0.10       # 现金缓冲下限：跌破它就不再新增仓位
+RISK_MAX_SINGLE_WEIGHT = 0.30     # 单标的集中度提示线（触发只告警，不阻断）
+# 单笔亏损预算：一笔加仓"打到结构失效线"时亏掉的钱，不应超过组合权益的 0.5%–1%
+RISK_PER_TRADE_MIN_PCT = 0.005
+RISK_PER_TRADE_MAX_PCT = 0.010
+BREAKOUT_VOLUME_RATIO = 1.20      # 突破档的量能确认线：放量才算突破
 
 # ---------------------------------------------------------------- 数据抓取
 HTTP_TIMEOUT = 20                  # 单次请求超时（秒）

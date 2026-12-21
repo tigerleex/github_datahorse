@@ -172,6 +172,7 @@ class ChartMark:
     kind: str                # sc / ar / st / spring / test / sos / sos_pending / lps / sow / now
     number: str = ""         # 圈码，如 "①"；图上画在标记圆点里
     note: str = ""           # 给图例用的解释
+    invalidated: bool = False  # True 表示这个点事后被判失效（如放量回踩的 ST）
 
 
 @dataclass
@@ -212,8 +213,12 @@ class WyckoffEvent:
 
     @property
     def is_invalidated(self) -> bool:
-        """事件是否已被后续结构否掉（如破位后的 ST/Test/LPS）。"""
-        return self.status == "已失效"
+        """事件是否已被后续结构否掉（如破位后的 ST/Test/LPS、放量回踩的 ST）。
+
+        用前缀匹配而非精确等于：v4 起状态会带原因，例如"已失效（放量回踩）"，
+        精确比较会让这类事件仍然参与支撑位计算。
+        """
+        return self.status.startswith("已失效")
 
 
 @dataclass

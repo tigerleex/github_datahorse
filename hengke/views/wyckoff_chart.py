@@ -2,7 +2,7 @@
 
 一张图里同时回答四个问题：
     ① 现在在交易区间的哪个位置   → 灰色虚线矩形（SC→AR 划出的区间，不是固定 60 日箱体）
-    ② 上下边界在哪               → 红虚线阻力（区间上沿）、绿虚线支撑（ST/Test 低点）
+    ② 上下边界在哪               → 红虚线阻力（区间上沿）、绿虚线支撑（最近有效测试低点）
     ③ 关键事件发生在哪天、什么价 → ①②③… 圈码标记（SC/AR/ST/Spring/Test/SOS/LPS/SOW）
     ④ 量能配合不配合             → 下方成交额柱，放量/缩量直接看得出来
 
@@ -168,7 +168,10 @@ def build_chart_geometry(
         # 所以"现价"只留动作名。
         if mark.kind == "now":
             text = "现价"
-        above = mark.kind in ("ar", "sow", "sos", "sos_pending", "now")
+        invalid = bool(getattr(mark, "invalidated", False))
+        if invalid:
+            text = f"{text} 失效"
+        above = mark.kind in ("ar", "sow", "sos", "sos_pending", "now", "bc", "ut", "utad", "psy")
         raw_marks.append(
             {
                 "x": x,
@@ -178,6 +181,7 @@ def build_chart_geometry(
                 "label_y": y - 22 if above else y + 32,
                 "above": above,
                 "kind": mark.kind,
+                "invalid": invalid,
             }
         )
 
@@ -346,21 +350,30 @@ def render_svg(geometry: dict, *, background: str | None = None, font: str = "Mi
 
     # 标记点
     for mark in geometry["marks"]:
-        color = _mark_color(mark["kind"])
+        # 事后被判失效的点（例如放量回踩的 ST）不能和有效点一样实心实线画——
+        # 否则图上看起来"支撑还在 3,435"，而正文的证伪线其实已经上移到 3,572。
+        if mark.get("invalid"):
+            color = COLOR_MUTED
+            ring = " stroke-dasharray='3 2.5'"
+            text_color = COLOR_MUTED
+        else:
+            color = _mark_color(mark["kind"])
+            ring = ""
+            text_color = COLOR_TEXT
         add(
             f"<line x1='{mark['x']:.1f}' y1='{mark['y']:.1f}' x2='{mark['x']:.1f}'"
             f" y2='{mark['label_y'] + 4:.1f}' stroke='{color}' stroke-width='0.9' opacity='0.7'/>"
         )
         add(
             f"<circle cx='{mark['x']:.1f}' cy='{mark['label_y']:.1f}' r='9' fill='{COLOR_BG}'"
-            f" stroke='{color}' stroke-width='1.3'/>"
+            f" stroke='{color}' stroke-width='1.3'{ring}/>"
         )
         add(
             f"<text x='{mark['x']:.1f}' y='{mark['label_y'] + 4:.1f}' fill='{color}' font-size='11'"
             f" text-anchor='middle' font-family='{font}'>{mark['number']}</text>"
         )
         add(
-            f"<text x='{mark['label_x']:.1f}' y='{mark['label_y'] + 4:.1f}' fill='{COLOR_TEXT}'"
+            f"<text x='{mark['label_x']:.1f}' y='{mark['label_y'] + 4:.1f}' fill='{text_color}'"
             f" font-size='10.5' text-anchor='{mark['anchor']}' font-family='{font}'>{mark['text']}</text>"
         )
 
@@ -493,15 +506,25 @@ def render_reportlab(geometry: dict, *, width: float, height: float):
 
     # 标记点
     for mark in geometry["marks"]:
-        color = rl_colors.HexColor(_mark_color(mark["kind"]))
+        if mark.get("invalid"):
+            # 失效点用灰色虚线圈：图上一眼能看出"这个低点已经不作数了"
+            color = rl_colors.HexColor(COLOR_MUTED)
+            dash = [1.6, 1.2]
+            label_color = COLOR_MUTED
+        else:
+            color = rl_colors.HexColor(_mark_color(mark["kind"]))
+            dash = None
+            label_color = COLOR_TEXT
         drawing.add(
             Line(sx(mark["x"]), sy(mark["y"]), sx(mark["x"]), sy(mark["label_y"] + 4),
                  strokeColor=color, strokeWidth=0.5)
         )
-        drawing.add(
-            Circle(sx(mark["x"]), sy(mark["label_y"]), 5.5,
-                   fillColor=rl_colors.HexColor(COLOR_BG), strokeColor=color, strokeWidth=0.7)
-        )
+        ring = Circle(sx(mark["x"]), sy(mark["label_y"]), 5.5,
+                      fillColor=rl_colors.HexColor(COLOR_BG), strokeColor=color, strokeWidth=0.7)
+        if dash:
+            # Circle 不接受构造参数传虚线，只能落成后再挂属性
+            ring.strokeDashArray = dash
+        drawing.add(ring)
         drawing.add(
             String(sx(mark["x"]) - 2.2, sy(mark["label_y"]) - 2.4, mark["number"],
                    fontName=font_name, fontSize=5.6, fillColor=color)
@@ -514,7 +537,7 @@ def render_reportlab(geometry: dict, *, width: float, height: float):
                 mark["text"],
                 fontName=font_name,
                 fontSize=6.0,
-                fillColor=rl_colors.HexColor(COLOR_TEXT),
+                fillColor=rl_colors.HexColor(label_color),
                 textAnchor="end" if left_side else "start",
             )
         )
@@ -541,11 +564,21 @@ def _mark_color(kind: str) -> str:
     """事件配色：弱势/低点用绿、强势/高点用红，测试类用紫，现价用白。
 
     威科夫的图上不该出现"均线颜色"，所以这里只按事件性质取色。
+    v4 新增派发侧：PSY/BC/UT/UTAD/LPSY 一律走"卖出/压力"色系，
+    与吸筹侧的买入色系区分开，读者不必靠文字判断这句是多是空。
     """
-    if kind in ("sc", "spring", "st", "test", "lps"):
-        return COLOR_DOWN if kind in ("sc", "spring") else "#8f7bff"
-    if kind in ("ar", "sos", "sow"):
-        return COLOR_UP if kind in ("ar", "sos") else "#e0773c"
+    if kind in ("sc", "spring"):
+        return COLOR_DOWN          # 恐慌/假破：最低点
+    if kind in ("st", "test"):
+        return "#8f7bff"           # 测试类：紫
+    if kind in ("lps", "ps", "phase_e"):
+        return "#4ea8de"           # 吸筹侧的支撑/趋势：蓝
+    if kind in ("ar", "sos"):
+        return COLOR_UP            # 反弹/强势：红
+    if kind == "sow":
+        return "#e0773c"           # 弱势信号：橙
+    if kind in ("psy", "bc", "ut", "utad", "lpsy"):
+        return "#e0773c"           # 派发侧一律走"压力"色系
     if kind == "sos_pending":
         return "#f0a63c"
     return "#e6e8ee"

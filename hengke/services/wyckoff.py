@@ -24,18 +24,28 @@ from ..models import Bar, ChartMark, IndicatorSnapshot, WyckoffView
 from . import wyckoff_events
 
 # 图上标记用的圈码，按时间顺序分配
-_CIRCLED = "①②③④⑤⑥⑦⑧⑨"
+_CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮"
 
 # 事件代号 → 标记点类型（渲染层据此上色、决定标注放上还是放下）
 _EVENT_KIND = {
-    "SOW": "sow",
-    "SC": "sc",
-    "AR": "ar",
-    "ST": "st",
+    # 吸筹侧
+    "PS": "ps",        # 初步支撑：下方支撑色
+    "SC": "sc",        # 抛售高潮
+    "AR": "ar",        # 自动反弹
+    "ST": "st",        # 二次测试
     "Spring": "spring",
     "Test": "test",
     "SOS": "sos",
     "LPS": "lps",
+    # 派发侧（v4 新增，全部按"压力/卖出"语义配色）
+    "PSY": "psy",
+    "BC": "bc",
+    "UT": "ut",
+    "UTAD": "utad",
+    "LPSY": "lpsy",
+    # 跨结构
+    "SOW": "sow",
+    "Phase E": "phase_e",
 }
 
 
@@ -118,6 +128,7 @@ def _build_marks(
                 number=_CIRCLED[len(marks)] if len(marks) < len(_CIRCLED) else "",
                 kind=kind,
                 note=f"{event.name}：{event.meaning}",
+                invalidated=event.is_invalidated,
             )
         )
 
@@ -155,7 +166,9 @@ def _chart_notes(result: wyckoff_events.WyckoffScan) -> list[str]:
         f"收盘跌破且次日收不回，说明这里不是吸筹而是下跌中继，整个结构作废。"
         f"红色虚线 = 区间上沿 {result.tr_high:,.2f}：这是 AR 打出来的反弹高点，"
         "必须放量收复才算 SOS（缩量上去一律按假突破处理）。"
-        f"另一条绿色虚线 {result.support:,.2f} 是 ST（二次测试）低点：它是回踩确认位，也是这套结构的证伪线。",
+        f"另一条绿色虚线 {result.support:,.2f} 是最近一次有效测试（Test/ST/LPS）的低点："
+        "它是回踩确认位，也是这套结构当下的证伪线——跌回去且站不住，就说明卖压回来了。"
+        "被灰圈加虚线标出的点（例如放量回踩的 ST）是事后判失效的节点，不再当支撑用。",
         "图上的圈码不是随意标的高低点，而是威科夫事件序列的节点：SC（恐慌抛售被接走）→ "
         "AR（买盘划出上沿）→ ST（回来试探还有多少卖压）→ Test（缩量，没人再卖）→ SOS（放量拿下上沿）。"
         "每个圈码对应的日期、价格、量能都在下面的“事件表”里，可以逐条核对。",
@@ -170,6 +183,23 @@ def _action_implication(result: wyckoff_events.WyckoffScan, ind: IndicatorSnapsh
     tr_low, tr_high = result.tr_low, result.tr_high
     close = ind.close
 
+    if result.phase_code in ("Distribution", "Markdown"):
+        # v4 新增：派发侧同样是威科夫的结构，不能落到"没有清晰序列"那一段里，
+        # 否则"BC/UTAD/SOW 已成立"的报告会给出"无结构、可试探"的操作含义。
+        return (
+            f"结构含义：这是派发侧的结构，不是吸筹。区间 {tr_low:,.0f}~{tr_high:,.0f} "
+            f"由 BC（买入高潮）与 AR（自动回落）划出，现价 {close:,.0f}。"
+            f"只有收盘重新站回 {tr_high:,.0f} 之上并放量，派发假设才作废；"
+            f"在此之前，跌破 {tr_low:,.0f} 就是 SOW 成立、进入 Markdown，"
+            "这一段只做减法（不加仓、按既有档位等更低价），不做加法。"
+        )
+    if result.phase_code == "Phase E":
+        return (
+            f"结构含义：吸筹的“原因”已经兑现，价格持续运行在 {tr_high:,.2f} 之上，进入趋势段（Phase E）。"
+            "这一段的操作重点不是找买点，而是“守住已有的”：回踩不破原上沿就是持有依据，"
+            "跌破并不再站上则按趋势段结束处理。补仓在这里的性价比低于区间内，"
+            "更适合等一次像样的回踩（或按档位表在更低价位执行）。"
+        )
     if result.phase_code == "Phase D":
         return (
             f"结构含义：SOS 已把价格送出区间上沿 {tr_high:,.2f}，威科夫进入 Phase D。"
@@ -182,7 +212,7 @@ def _action_implication(result: wyckoff_events.WyckoffScan, ind: IndicatorSnapsh
             f"结构含义：区间 {tr_low:,.0f}~{tr_high:,.0f} 内的吸筹已走到 {result.phase_code}，"
             f"现价 {close:,.0f} 距离上沿 {(tr_high / close - 1) * 100:.1f}%。"
             "这里正确的动作是“等信号、不猜方向”：放量收复上沿 → 突破档；"
-            f"缩量回踩 {result.support:,.0f}（ST 二次测试低点）不破 → 小步加第一笔；"
+            f"缩量回踩 {result.support:,.0f}（最近有效测试低点）不破 → 小步加第一笔；"
             f"收盘跌破 {tr_low:,.0f} 且次日收不回 → 结构作废，退回档位表等更低价。"
         )
     if result.phase_code == "Phase A":

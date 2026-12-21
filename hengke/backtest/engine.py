@@ -39,8 +39,9 @@ from .metrics import PerformanceMetrics, compute_metrics
 RULE_COMPARISON: list[tuple[str, str, str]] = [
     (
         "档位触发",
-        "-8/-16/-26/-36% 四档，权重 25/30/30/15，每档一次；锚点=你的成本线",
-        "同档位同权重；锚点=回测起点收盘价（回测没有真实成本，只能以起点为锚）",
+        "-8/-16/-26/-36% 四档，池内权重 25/30/30/15，合计占总权益 "
+        f"{constants.ADD_POOL_SHARE * 100:.0f}%；每档一次；锚点=你的成本线",
+        "同档位同权重（已乘补仓池占比）；锚点=回测起点收盘价（回测没有真实成本，只能以起点为锚）",
     ),
     (
         "恐慌长阴",
@@ -81,7 +82,21 @@ RULE_COMPARISON: list[tuple[str, str, str]] = [
     (
         "底仓",
         "你已有 1 单位底仓且浮亏 20%",
-        "简化：回测起点按 1/3 资金建底仓、浮亏 0 起步",
+        f"简化：回测起点按 {constants.BASE_POSITION_SHARE * 100:.0f}% 资金建底仓、浮亏 0 起步",
+    ),
+    (
+        "总暴露与现金",
+        f"补仓池 {constants.ADD_POOL_SHARE * 100:.0f}% + 突破档 {constants.BREAKOUT_WEIGHT * 100:.0f}%"
+        f" + 底仓 {constants.BASE_POSITION_SHARE * 100:.0f}% = "
+        f"{(constants.ADD_POOL_SHARE + constants.BREAKOUT_WEIGHT + constants.BASE_POSITION_SHARE) * 100:.0f}%"
+        f"，现金缓冲 ≥ {constants.RISK_CASH_BUFFER_MIN * 100:.0f}%",
+        "一致：买入额仍受 cash×0.98 截断，不融资、不产生负现金",
+    ),
+    (
+        "威科夫判据版本",
+        "v4：SC 需高潮量或低位收盘；AR 限 3—7 根且收复 50%；ST 须缩量；"
+        "Spring 须缩量；Test 看收盘位置；SOS 需收盘 ≥0.6；含 PS/BC/UT/UTAD/LPSY/Phase E",
+        "一致：回测直接调用 wyckoff_events.scan，判据只有一套",
     ),
 ]
 
@@ -91,9 +106,13 @@ class RunConfig:
     """回测参数。默认值就是日报里正在用的那套规则。"""
 
     initial_capital: float = 1_000_000.0
-    base_position_ratio: float = 1.0 / 3.0      # 起点建底仓的比例
+    base_position_ratio: float = constants.BASE_POSITION_SHARE   # 起点建底仓的比例
     tranche_drops: tuple[float, ...] = constants.TRANCHE_DROP_RATIOS
-    tranche_weights: tuple[float, ...] = constants.TRANCHE_WEIGHTS
+    # 回测必须与日报同口径：日报的档位权重已乘过补仓池占比，这里保持一致，
+    # 否则回测出来的收益属于"120% 暴露"这个不存在的账户。
+    tranche_weights: tuple[float, ...] = tuple(
+        weight * constants.ADD_POOL_SHARE for weight in constants.TRANCHE_WEIGHTS
+    )
     breakout_weight: float = constants.BREAKOUT_WEIGHT
     fee_rate: float = 0.001                      # 单边成本（佣金+印花税+滑点，简化）
     warmup_bars: int = 130                       # 前 N 根只用于建立结构，不交易

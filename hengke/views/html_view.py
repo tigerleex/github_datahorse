@@ -32,7 +32,7 @@ def render_html(report: DailyReport) -> str:
         ("ATR(14)", fmt_price(ind.atr), f"日均波动 {ind.atr_pct:.2f}%", ""),
         ("RSI(14)", f"{ind.rsi:.1f}", _rsi_word(ind.rsi), ""),
         ("量比", f"{ind.volume_ratio:.2f}", _volume_word(ind.volume_ratio), ""),
-        ("250日分位", f"{ind.percentile_long * 100:.0f}%", "越低越便宜", ""),
+        ("250日分位", f"{ind.percentile_long * 100:.0f}%", "价格分位，非估值", ""),
         ("距250日高点", fmt_pct(ind.drawdown_from_long_high), f"高点 {fmt_price(ind.high_long)}", "down"),
     ]
 

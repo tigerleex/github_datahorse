@@ -38,21 +38,47 @@ function Write-Log([string]$text) {
 }
 
 # ---------------- 单实例锁
+# 锁文件里写"谁持有"（pid + 一次性 token + 开始时间）。
+# 为什么需要 token：旧版结束时无条件 Remove-Item 锁文件，
+# 于是 A 超时被判陈旧 → B 接管并建新锁 → A 结束时把 B 的锁删掉 → C 又能进来，
+# 两个进程同时写 data/state。现在只删"确认是自己的"那把锁。
 $LockPath = Join-Path $ProjectRoot 'data\logs\run.lock'
 $lockStream = $null
+$LockToken = [guid]::NewGuid().ToString('N')
 $StaleLockHours = 6      # 超过这个时长还挂着的锁，视为上次进程崩溃留下的
 
 function Open-Lock {
-    param([string]$Path)
+    param([string]$Path, [string]$Token)
     $stream = [System.IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes("pid=$PID")
+    $content = "pid=$PID`ntoken=$Token`nstart=$((Get-Date).ToString('s'))"
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($content)
     $stream.Write($bytes, 0, $bytes.Length)
     $stream.Flush()
     return $stream
 }
 
+function Get-LockToken {
+    param([string]$Path)
+    try {
+        $text = [System.IO.File]::ReadAllText($Path)
+    } catch {
+        return ''
+    }
+    $match = [regex]::Match($text, 'token=([0-9a-f]+)')
+    if ($match.Success) { return $match.Groups[1].Value }
+    return ''
+}
+
+function Close-Lock {
+    # 只释放并删除"自己的"锁；别人的锁留在原地，交给它的持有者或下一轮判定
+    if ($lockStream) { $lockStream.Close(); $lockStream = $null }
+    if ((Test-Path $LockPath) -and ((Get-LockToken -Path $LockPath) -eq $LockToken)) {
+        Remove-Item $LockPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
 try {
-    $lockStream = Open-Lock -Path $LockPath
+    $lockStream = Open-Lock -Path $LockPath -Token $LockToken
 } catch {
     # 锁文件存在：先判断是"真的在跑"还是"上次崩了留下的"
     $ageHours = 0
@@ -61,9 +87,14 @@ try {
     }
     if ($ageHours -ge $StaleLockHours) {
         Write-Log "`r`n===== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')：发现陈旧锁（$([math]::Round($ageHours,1)) 小时），判定上次异常退出，接管运行 ====="
+        # 先拿旧 token 记一笔，接管成功后属于"新锁"，失败则什么都不删
         Remove-Item $LockPath -Force -ErrorAction SilentlyContinue
+        if (Test-Path $LockPath) {
+            Write-Log "`r`n===== skip：陈旧锁被别的进程占用，无法删除，放弃本次运行 ====="
+            exit 0
+        }
         try {
-            $lockStream = Open-Lock -Path $LockPath
+            $lockStream = Open-Lock -Path $LockPath -Token $LockToken
         } catch {
             Write-Log "`r`n===== skip：陈旧锁清理后仍无法获取锁，放弃本次运行 ====="
             exit 1
@@ -95,8 +126,7 @@ if (-not $PythonExe) {
 }
 if (-not $PythonExe) {
     Write-Log "`r`nFATAL: python not found（请先创建 .venv 或安装 Python）"
-    if ($lockStream) { $lockStream.Close() }
-    Remove-Item $LockPath -Force -ErrorAction SilentlyContinue
+    Close-Lock
     exit 1
 }
 
@@ -109,8 +139,7 @@ $code = $LASTEXITCODE
 Write-Log $output
 Write-Log "`r`n===== end exitcode $code ====="
 
-# ---------------- 释放锁
-if ($lockStream) { $lockStream.Close() }
-Remove-Item $LockPath -Force -ErrorAction SilentlyContinue
+# ---------------- 释放锁（只删自己的那把）
+Close-Lock
 
 exit $code

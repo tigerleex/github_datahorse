@@ -16,7 +16,16 @@ from typing import Any
 
 from .. import constants, config
 from ..models import Bar, DailyReport, Instrument, Position, SatelliteView
-from ..services import data_provider, diff, indicators, plan, quality, roundtable, wyckoff
+from ..services import (
+    data_provider,
+    diff,
+    indicators,
+    instruments,
+    plan,
+    quality,
+    roundtable,
+    wyckoff,
+)
 from ..utils import now_str
 from ..views import html_view, pdf_view
 
@@ -42,10 +51,12 @@ def load_settings(path: Path | None = None) -> dict[str, Any]:
 
 
 def build_instrument(key: str) -> Instrument:
-    for item in constants.WATCHLIST:
-        if item["key"] == key:
-            return Instrument(**item)
-    raise KeyError(f"WATCHLIST 中没有标的：{key}")
+    """保留此函数名以兼容旧调用，实现已移到 ``services.instruments``。
+
+    回测入口原来直接 import 这个控制器函数，形成"回测 → 控制器"的反向依赖；
+    现在两边都走 services 层。
+    """
+    return instruments.build_instrument(key)
 
 
 # ---------------------------------------------------------------- 主流程
@@ -98,7 +109,12 @@ def build_report(
         ind, wyckoff_view, position, instrument_name=instrument.name
     )
     plan_view = plan.build_plan(
-        ind, position, wyckoff_view, instrument_name=instrument.name, opinions=opinions
+        ind,
+        position,
+        wyckoff_view,
+        instrument_name=instrument.name,
+        opinions=opinions,
+        quality_level=health.level,     # 数据存疑 → 建议置信度降级
     )
     headline = plan.build_headline(ind, wyckoff_view, position, plan_view)
 
@@ -115,13 +131,19 @@ def build_report(
     # ⑧ 实时快照：不是"调用了就算用上了"——快照必须真的进报告，并且参与校验
     #    （收盘价与快照最新价严重背离，说明最后一根日K可能是错的或还没更新）
     quote = data_provider.fetch_quote_snapshot(instrument)
-    quote_note = _quote_note(quote, ind.close)
+    quote_note = _quote_note(quote, ind.close, report_date=bars[-1].date)
     # 页眉如实写口径：腾讯 day 接口返回**不复权**价格，港股分红除权会在K线上留缺口，
     # 三年持有的年化收益因此会略有低估——这件事必须写在读者看得见的地方。
     data_source = "腾讯日K（不复权）" + (" + 新浪实时快照（校验）" if quote else "")
 
     # ⑨ 观察标的（创业板指等）：相对强弱必须"与核心标的比"，不是看它自己站在均线上方
-    satellite = _build_satellite(instrument, core_bars=bars)
+    #    取数参数跟着配置走（缓存时长、回溯根数、--refresh），不能自己写死 120 根
+    satellite = _build_satellite(
+        instrument,
+        core_bars=bars,
+        report_opts=report_opts,
+        force_refresh=force_refresh,
+    )
 
     report = DailyReport(
         report_date=bars[-1].date,
@@ -145,70 +167,120 @@ def build_report(
         quote_note=quote_note,
     )
 
-    # ⑩ 保存当日快照，供明天比对
-    diff.save_current_state(
-        instrument_key,
-        report_date=report.report_date,
-        ind=ind,
-        wyckoff=wyckoff_view,
-        headline=headline,
-    )
+    # ⑩ 当日快照不在"生成对象"时保存：要先确认 HTML/PDF 都真的写出来了，
+    #    否则渲染失败、却已经把"今天看过这份方案"记进状态，明天的对比就成了对空比。
+    #    保存动作移到 render_outputs() 的最后（见 persist_state）。
     return report, meta
 
 
-def render_outputs(report: DailyReport) -> dict[str, Path]:
-    """渲染 HTML 与 PDF，返回路径。"""
+def persist_state(report: DailyReport) -> None:
+    """把当日结论写进状态文件，供明天做"方案变化"对比。
+
+    只在产物成功落盘后调用——顺序错了会出现"状态说今天有方案、文件却不存在"。
+    """
+    diff.save_current_state(
+        report.instrument.key,
+        report_date=report.report_date,
+        ind=report.indicators,
+        wyckoff=report.wyckoff,
+        headline=report.headline,
+    )
+
+
+def render_outputs(report: DailyReport, *, persist: bool = True) -> dict[str, Path]:
+    """渲染 HTML 与 PDF，返回路径。
+
+    写法上做了两件事，避免"半成品"：
+    1. 先写临时文件、再 ``replace`` 成正式文件名——中途失败不会留下半个 HTML；
+    2. 两个正式文件都成功之后，才更新 ``_latest`` 副本、才保存状态。
+    """
     constants.HTML_DIR.mkdir(parents=True, exist_ok=True)
     constants.REPORT_DIR.mkdir(parents=True, exist_ok=True)
 
     html_text = html_view.render_html(report)
     html_path = constants.HTML_DIR / f"{report.instrument.key}_{report.report_date}.html"
-    html_path.write_text(html_text, encoding="utf-8")
+    _atomic_write_text(html_path, html_text)
 
     pdf_path = constants.REPORT_DIR / f"{report.instrument.key}_{report.report_date}.pdf"
-    pdf_view.render_pdf(report, pdf_path)
+    pdf_tmp = pdf_path.with_suffix(".pdf.tmp")
+    pdf_view.render_pdf(report, pdf_tmp)
+    pdf_tmp.replace(pdf_path)
 
-    # 顺带维护一个"最新"副本，方便固定路径引用
+    # 顺带维护一个"最新"副本，方便固定路径引用（放在两个正式文件都成功之后）
     latest_html = constants.HTML_DIR / f"{report.instrument.key}_latest.html"
     latest_pdf = constants.REPORT_DIR / f"{report.instrument.key}_latest.pdf"
-    latest_html.write_text(html_text, encoding="utf-8")
+    _atomic_write_text(latest_html, html_text)
     latest_pdf.write_bytes(pdf_path.read_bytes())
+
+    if persist:
+        persist_state(report)
 
     logger.info("已生成：%s", html_path.name)
     logger.info("已生成：%s", pdf_path.name)
     return {"html": html_path, "pdf": pdf_path, "latest_html": latest_html, "latest_pdf": latest_pdf}
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """文本原子写：临时文件 + replace，避免中途失败留下截断的 HTML。"""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
 def write_block_notice(instrument: Instrument, issues: list[str]) -> Path:
-    """数据被阻断时留下的凭据：说明"今天为什么没有建议"。"""
+    """数据被阻断时留下的凭据：说明"今天为什么没有建议"。
+
+    文件名用**告警生成日**（自然日），正文里再写清生成时刻——
+    这两者不是同一件事：节假日跑任务时，"告警日"是今天，
+    而"数据截止日"仍是上一个交易日，混在一句里会让人误以为数据是今天的。
+    """
     constants.REPORT_DIR.mkdir(parents=True, exist_ok=True)
     path = constants.REPORT_DIR / f"{instrument.key}_{now_str()[:10]}_数据异常.txt"
     body = "\n".join(
-        ["数据体检未通过，本次不生成操作建议。", ""] + [f"- {item}" for item in issues]
+        [
+            "数据体检未通过，本次不生成操作建议。",
+            f"告警生成时间：{now_str()}（这是本文件的生成时间，不是行情日期）",
+            "",
+        ]
+        + [f"- {item}" for item in issues]
     )
     path.write_text(body + "\n", encoding="utf-8")
     return path
 
 
 # ---------------------------------------------------------------- 辅助
-def _quote_note(quote: dict[str, Any], last_close: float) -> str:
+def _quote_note(quote: dict[str, Any], last_close: float, *, report_date: str = "") -> str:
     """把新浪快照与最后一根日K对照，给出"能不能信"的一句话。
 
-    两个数据源如果对不上（比如日K还没更新，或分批成交导致收盘价异常），
-    报告里必须说出来——否则页眉写着"已校验"，读者会以为两份数据是一致的。
+    三个判断，缺一不可：
+    ① 快照日期必须等于报告日期——否则两份数据根本不在说同一天（节假日、
+       接口返回旧快照时最常见），此时"差 0.00%"毫无意义；
+    ② 价差阈值收到 0.5%：收盘后再取一次快照，正常只差几分钱；
+       旧版放到 3%，等于"两源差 2.9% 也说一致"；
+    ③ 不一致时明确写"操作前请人工确认"，不要把判断留给读者。
     """
     if not quote or last_close <= 0:
         return ""
     snap_price = float(quote.get("close") or 0)
     if snap_price <= 0:
         return ""
-    deviation = (snap_price / last_close - 1) * 100
     stamp = " ".join(
         item for item in (quote.get("quote_date"), quote.get("quote_time")) if item
     )
+    deviation = (snap_price / last_close - 1) * 100
     head = f"新浪快照 {snap_price:,.2f}（{stamp}），与日K收盘差 {deviation:+.2f}%"
-    if abs(deviation) > 3:
-        return head + "：两源背离超过 3%，最后一根日K可能未更新，操作前请人工确认。"
+
+    snap_date = str(quote.get("quote_date") or "")
+    if report_date and snap_date and snap_date != report_date:
+        return (
+            head + f"：快照日期 {snap_date} 与报告日期 {report_date} 不一致，"
+            "本次**未**用它校验日K，请人工确认最新行情。"
+        )
+    if abs(deviation) > constants.QUOTE_DEVIATION_TOLERANCE_PCT:
+        return (
+            head + f"：两源背离超过 {constants.QUOTE_DEVIATION_TOLERANCE_PCT:.1f}%，"
+            "最后一根日K可能未更新，操作前请人工确认。"
+        )
     return head + "：两源一致，日K收盘可信。"
 
 
@@ -218,19 +290,36 @@ def _lag_days(bars: list[Bar]) -> int:
     return days_between(bars[-1].date, now_str()[:10]) if bars else 0
 
 
-def _build_satellite(core: Instrument, *, core_bars: list[Bar]) -> SatelliteView | None:
+def _build_satellite(
+    core: Instrument,
+    *,
+    core_bars: list[Bar],
+    report_opts: config.ReportOptions | None = None,
+    force_refresh: bool = False,
+) -> SatelliteView | None:
     """观察标的：只做轻量计算，用于"相对强弱"参考。
 
     相对强弱 = 近 20 个交易日涨幅之差（卫星 − 核心）。
     旧版拿卫星自己的 MA20 偏离当"强于主标的"，两者根本不可比。
+
+    取数必须遵守配置（缓存时长 / --refresh）：旧版写死 ``history_bars=120``、
+    不带 TTL，于是"我改了 cache_ttl_hours 却毫无变化"这类静默失效又出现一次。
     """
-    window = 20
+    window = constants.RANGE_SHORT
+    opts = report_opts or config.ReportOptions()
+    # 卫星只需要"近 20 日涨幅 + 均线"，取 history_bars 与 120 的较小值即可，没必要多下
+    bars_wanted = min(opts.history_bars, 120)
     for item in constants.WATCHLIST:
         if item["role"] != "satellite" or item["key"] == core.key:
             continue
         try:
             satellite_instrument = Instrument(**item)
-            bars, _ = data_provider.fetch_daily_bars(satellite_instrument, history_bars=120)
+            bars, _ = data_provider.fetch_daily_bars(
+                satellite_instrument,
+                force_refresh=force_refresh,
+                history_bars=bars_wanted,
+                cache_ttl_hours=opts.cache_ttl_hours,
+            )
             ind = indicators.compute_indicators(bars)
         except Exception as exc:            # noqa: BLE001 - 卫星数据失败不影响主报告
             logger.warning("观察标的 %s 取数失败：%s", item["name"], exc)

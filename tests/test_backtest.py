@@ -7,21 +7,29 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from .conftest import make_bars
+from hengke import constants
 from hengke.backtest import engine
+from hengke.services import indicators
 
 
-def _fake_scan(tr_low: float, bias: str = "偏空"):
-    """固定结构的扫描结果：区间下沿 92.5、无事件、指定偏向。"""
+def _fake_scan(tr_low: float, bias: str = "中性", phase_code: str = "Phase C"):
+    """固定结构的扫描结果：指定区间下沿、偏向与阶段。
 
-    def scan(bars):                     # noqa: ARG001 - 只需要形状，不需要真实数据
+    默认给"Phase C + 中性"：这样补仓闸门（Markdown 才停买）不会误伤这些用例，
+    需要测闸门时显式传 ``phase_code="Markdown"``。
+    """
+
+    def scan(bars, **kwargs):           # noqa: ARG001 - 只需要形状，不需要真实数据
         return SimpleNamespace(
             events=[],
             bias=bias,
+            phase_code=phase_code,
             tr_low=tr_low,
             tr_high=110.0,
             tr_start="2025-01-02",
@@ -119,7 +127,70 @@ def test_json_export_contains_warmup_and_pnls(monkeypatch, breakdown_bars):
     assert payload["config"]["fee_rate"] == pytest.approx(0.001)
 
 
-def test_rule_comparison_table_present():
-    """回测报告必须能逐条对照日报口径，而不是"大概一致"。"""
-    rules = {row[0] for row in engine.RULE_COMPARISON}
-    assert {"档位触发", "恐慌长阴", "突破加仓", "结构离场"} <= rules
+def test_rule_comparison_table_matches_implementation():
+    """规则对照表必须与代码逐项一致，而不是"大概一致"。
+
+    v3 抓到的问题：表里写 ATR14、代码默认跑 ATR20；表里写"量比一致"、
+    回测却是"当日/20日"。所以这里不只查规则名在不在，还把表里的数字
+    和真实的默认参数对上。
+    """
+    rules = {row[0]: row for row in engine.RULE_COMPARISON}
+    assert {"档位触发", "恐慌长阴", "突破加仓", "结构离场", "补仓闸门"} <= set(rules)
+
+    panic_row = rules["恐慌长阴"]
+    for cell in panic_row[1:]:
+        assert f"ATR{constants.ATR_WINDOW}" in cell, f"恐慌长阴必须写清 ATR{constants.ATR_WINDOW}：{cell}"
+
+    breakout_row = rules["突破加仓"]
+    for cell in breakout_row[1:]:
+        assert f"{constants.VOLUME_FAST}日" in cell and f"{constants.VOLUME_SLOW}日" in cell, (
+            f"突破加仓必须写清量比口径 {constants.VOLUME_FAST}/{constants.VOLUME_SLOW}：{cell}"
+        )
+
+
+def test_atr_pct_matches_daily_indicator():
+    """回测的"恐慌线"必须与日报的 ATR14 完全同源，否则日报说不买、回测却在买。"""
+    bars = make_bars([100.0 + (index % 7) - 3 for index in range(80)])
+    expected = indicators.average_true_range(bars, constants.ATR_WINDOW) / bars[-1].close * 100
+    assert engine._atr_pct(bars) == pytest.approx(expected)
+    # 默认周期必须就是日报那个周期，而不是别的窗口长度
+    assert engine._atr_pct.__defaults__[0] == constants.ATR_WINDOW
+
+
+def test_volume_ratio_matches_daily_indicator():
+    """量比口径必须与日报一致：5 日均额 ÷ 20 日均额。"""
+    volumes = [1_000_000_000.0] * 40 + [2_000_000_000.0] * 5
+    bars = make_bars([100.0] * 45, volumes=volumes)
+    assert engine._volume_ratio(bars) == pytest.approx(indicators.volume_ratio(bars))
+
+
+def test_confirmed_events_exclude_same_day_signal():
+    """当日收盘才成立的事件不能进决策：confirm_date 是次一交易日。"""
+    event_today = SimpleNamespace(
+        code="SOW", date="2026-12-21", confirm_date="2026-12-22", is_confirmed=True
+    )
+    event_yesterday = SimpleNamespace(
+        code="ST", date="2026-12-20", confirm_date="2026-12-21", is_confirmed=True
+    )
+    scan = SimpleNamespace(events=[event_today, event_yesterday])
+
+    picked = engine.confirmed_events(scan, "2026-12-21")
+    assert [item.code for item in picked] == ["ST"]
+
+
+def test_markdown_regime_suspends_dip_buying(monkeypatch, breakdown_bars):
+    """下跌段（SOW 之后、尚无 SC）暂停补仓：对应日报"不构成买点"。
+
+    闸门读的是**上一交易日**的结论，所以这里用固定 fake 让它恒为 Markdown。
+    """
+    monkeypatch.setattr(engine.wyckoff_events, "scan", _fake_scan(80.0, phase_code="Markdown"))
+    result = engine.run_backtest(breakdown_bars, engine.RunConfig(warmup_bars=130))
+
+    assert not [trade for trade in result.trades if trade.action in ("补仓", "突破加仓")]
+
+
+def test_no_lookahead_promise_is_kept():
+    """模块文档里承诺的"只用已能看见的信号"必须能指到代码：不能出现 _ = confirmed。"""
+    source = Path(engine.__file__).read_text(encoding="utf-8")
+    assert "_ = confirmed" not in source
+    assert "confirmed_events(" in source

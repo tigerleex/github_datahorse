@@ -132,7 +132,7 @@ def scan(bars: list[Bar], *, excluded_turnover_dates: set[str] | None = None) ->
                 status="已成立",
                 meaning=(
                     f"SC 之后买盘把价格推回 {ar_bar.high:,.2f}（较 SC 低点 +{(ar_bar.high / tr_low - 1) * 100:.1f}%）。"
-                    "AR 的意义是**划出交易区间的上沿**：此后价格在这个框里来回，就是吸筹/派发的战场。"
+                    "AR 的意义是「划出交易区间的上沿」：此后价格在这个框里来回，就是吸筹/派发的战场。"
                 ),
                 observation="AR 高点被放量收复 = SOS；反复冲不过 = 区间上沿有效。",
             )
@@ -291,6 +291,8 @@ def scan(bars: list[Bar], *, excluded_turnover_dates: set[str] | None = None) ->
 def _build_sow_event(bars: list[Bar], volumes: list[float], sow_index: int) -> WyckoffEvent:
     """构造 SOW 事件（两条路径共用：有 SC 的"前情回顾"、无 SC 的 Markdown 判定）。"""
     sow_bar = bars[sow_index]
+    prior = bars[max(0, sow_index - constants.RANGE_SHORT) : sow_index]
+    prior_low = min((item.low for item in prior), default=sow_bar.low)
     return WyckoffEvent(
         code="SOW",
         name="弱势信号",
@@ -300,9 +302,10 @@ def _build_sow_event(bars: list[Bar], volumes: list[float], sow_index: int) -> W
         phase="下跌段",
         status="已成立",
         meaning=(
-            f"当日跌 {sow_bar.pct_chg:.2f}%、量能是 20 日均量的 {volumes[sow_index]:.2f} 倍"
-            f"并跌破前低 {sow_bar.close:,.2f}，是上一段区间（派发）结束的标志，"
-            "也是这轮从高位一路下来的起点。"
+            f"当日跌 {sow_bar.pct_chg:.2f}%、量能是 20 日均量的 {volumes[sow_index]:.2f} 倍，"
+            f"收盘 {sow_bar.close:,.2f} 跌穿了前一段横盘箱体的下沿 {prior_low:,.2f}，"
+            f"且收在当日 K 线 {close_position(sow_bar) * 100:.0f}% 的低位。"
+            "这是上一段区间（派发）结束、进入 Markdown 的标志：支撑变成了压力。"
         ),
         observation="SOW 之后直到 SC 出现之前，都只能算下跌段，不构成买点。",
     )
@@ -448,7 +451,7 @@ def _find_test(
         if (
             dips_below_prior
             and volumes[index] <= constants.WYCKOFF_TEST_VOLUME
-            and bar.low > tr_low * 1.02
+            and bar.low > tr_low * (1 + constants.WYCKOFF_TEST_MIN_GAP)
             and bar.close > bar.open
         ):
             return index
@@ -480,18 +483,31 @@ def _find_lps(
         return None
     for index in range(sos_index + 1, len(bars)):
         bar = bars[index]
-        if bar.low >= tr_high * 0.99 and volumes[index] <= 1.0:
+        if (
+            bar.low >= tr_high * constants.WYCKOFF_LPS_TOLERANCE
+            and volumes[index] <= constants.WYCKOFF_LPS_VOLUME
+        ):
             return index
     return None
 
 
 def _find_sow(bars: list[Bar], volumes: list[float], sc_index: int | None) -> int | None:
-    """SOW：SC 之前**第一次**放量跌破前低的下跌——上一段区间（派发）结束的标志。
+    """SOW（弱势信号）：**横盘区间**被放量向下击穿。
 
-    取"第一次"而不是"最后一次"：威科夫的 SOW 指的是区间被向下打破的那一刻，
-    之后连续的下跌属于 Markdown 段，不应该重复记成事件。
+    为什么不能沿用"放量破 60 日新低"
+    -------------------------------
+    旧版 SOW 的条件（破 60 日新低 + 跌 ≥2% + 量 ≥1.2）**完全包含于** SC 的条件
+    （破 60 日新低 + 跌 ≥2% + 量 ≥1.0）。于是只要有 SOW 就一定有 SC，
+    ``sc_index is None`` 与"找到 SOW"永远互斥——那条"没有 SC 的下跌段"分支
+    在真实数据上根本走不到，只是看起来修好了。
 
-    ``sc_index is None`` 时在整个窗口里找：用于"还没有 SC、但已经出现 SOW"的 Markdown 判定。
+    现在按原著区分"打破了哪一个框"：
+    - SC 是**高潮**：创出 60 日新低的长阴，属于下跌末端的恐慌一次性释放；
+    - SOW 是**破支撑**：先有一段横盘箱体（近 20 日振幅 ≤ 12%），
+      然后收盘（不是最低价，那是 Spring 的假破）跌穿箱体下沿，且收在当日 K 线下三分之一。
+
+    这两件事互不蕴含：横盘箱体的下沿通常高于 60 日低点，所以 SOW 往往**不创** 60 日新低，
+    SC 探测器不会响应；反过来，恐慌长阴直接砸穿 60 日新低时，它前面也未必有横盘箱体。
     """
     start = max(constants.RANGE_MID, len(bars) - constants.WYCKOFF_WINDOW)
     end = sc_index if sc_index is not None else len(bars)
@@ -499,16 +515,26 @@ def _find_sow(bars: list[Bar], volumes: list[float], sc_index: int | None) -> in
     best_score = 0.0
     for index in range(start, end):
         bar = bars[index]
-        # 用 60 日低点当"上一段区间的下沿"：只有真正打破前一段箱体的那根才算 SOW
-        prior_lows = [item.low for item in bars[max(0, index - 60) : index]]
-        if not prior_lows:
+        prior = bars[max(0, index - constants.RANGE_SHORT) : index]
+        if len(prior) < constants.RANGE_SHORT - 1:
             continue
-        broke_range = bar.low < min(prior_lows)
-        if not broke_range or bar.pct_chg > constants.WYCKOFF_SC_DROP_PCT:
+        # ① 先要有一个"箱体"：近 20 日振幅不能太宽，否则"下沿"没有意义
+        prior_high = max(item.high for item in prior)
+        prior_low = min(item.low for item in prior)
+        if prior_low <= 0:
+            continue
+        if (prior_high - prior_low) / prior_low > constants.WYCKOFF_SOW_RANGE_WIDTH:
+            continue
+        # ② 收盘击穿箱体下沿（用收盘而不是最低价：盘中假破是 Spring/Shakeout 的活）
+        if bar.close >= prior_low:
+            continue
+        # ③ 跌幅够大、量能放大、收在低位：三个条件共同说明"供应压倒需求"
+        if bar.pct_chg > constants.WYCKOFF_SOW_MIN_DROP_PCT:
             continue
         if volumes[index] < constants.WYCKOFF_SOS_VOLUME:
             continue
-        # 多次破位时取"最决定性"的那一次：跌幅 × 量能最大，而不是最早或最晚的一次
+        if close_position(bar) > constants.WYCKOFF_SOW_CLOSE_POSITION:
+            continue
         score = abs(bar.pct_chg) * volumes[index]
         if score > best_score:
             best_index, best_score = index, score

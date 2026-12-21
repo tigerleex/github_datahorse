@@ -25,21 +25,24 @@ from reportlab.platypus import (
 
 from .. import constants
 from ..models import DailyReport
-from ..utils import fmt_pct, fmt_price
+from ..utils import fmt_pct, fmt_price, strip_label_prefix
 from . import fonts as font_registry
 
 # 实际字体名在 render_pdf 时由 font_registry.ensure_fonts() 决定（可能是黑体/Noto/Helvetica），
 # 这里只是默认值，避免模块级引用时报 NameError。
 FONT_NAME, FONT_BOLD = font_registry.FONT_NAME, font_registry.FONT_BOLD
 
-# 配色（与网页版保持一致，便于对照阅读）
+# 配色
+# 涨跌色必须与网页/图表同源（constants.COLOR_UP/DOWN），否则同一个数字在 PDF 里
+# 是砖红、在网页里是朱红，用户对照阅读时会以为两处数据不一致。
+# 其余灰阶是"浅色纸面"专用的排版色，只在 PDF 内部使用，不往 constants 里搬。
 ACCENT = colors.HexColor("#2f5bd0")
 INK = colors.HexColor("#1f2329")
 MUTED = colors.HexColor("#6b7280")
 LINE = colors.HexColor("#dfe3ea")
 CARD_BG = colors.HexColor("#f4f6fb")
-UP = colors.HexColor("#c0392b")
-DOWN = colors.HexColor("#1e8449")
+UP = colors.HexColor(constants.COLOR_UP)
+DOWN = colors.HexColor(constants.COLOR_DOWN)
 
 
 def render_pdf(report: DailyReport, output_path: Path) -> Path:
@@ -313,7 +316,7 @@ def _section_chart_notes(report: DailyReport, s: dict) -> list:
     )
     items.append(
         Table(
-            [[_p(f"<b>结构对操作的含义：</b>{wyckoff.action_implication}", s["body"])]],
+            [[_p(f"<b>对操作的含义：</b>{strip_label_prefix(wyckoff.action_implication)}", s["body"])]],
             colWidths=[178 * mm],
             style=TableStyle(
                 [

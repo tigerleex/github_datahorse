@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -67,11 +68,18 @@ def read_json(path: Path, default: Any = None) -> Any:
 
 
 def write_json(path: Path, payload: Any) -> None:
-    """原子写入：先写临时文件再替换，避免中途断电留下半个坏文件。"""
+    """原子写入：先写临时文件 → flush+fsync → 再替换。
+
+    为什么要把 ``fsync`` 写出来：只做 ``replace`` 能保证"不会读到半个文件"，
+    但断电时数据可能还在操作系统的页缓存里没落盘，重启后就是"文件在、内容旧"。
+    状态文件一旦这样，第二天去重与对比都会用到错的数据。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as fp:
         json.dump(payload, fp, ensure_ascii=False, indent=2)
+        fp.flush()
+        os.fsync(fp.fileno())
     tmp.replace(path)
 
 
@@ -153,3 +161,15 @@ def fmt_pct(value: float, digits: int = 2) -> str:
 
 def fmt_price(value: float, digits: int = 2) -> str:
     return f"{value:,.{digits}f}"
+
+
+def strip_label_prefix(text: str, prefixes: tuple[str, ...] = ("结构含义：", "结构对操作的含义：")) -> str:
+    """去掉正文自带的小标题词，避免和版面标签重复。
+
+    视图层要给每段配标签，服务层也喜欢在句子开头写"结构含义："，两边都写一遍
+    就会印成"结构对操作的含义：结构含义：…"。标签归视图层，内容归服务层。
+    """
+    for prefix in prefixes:
+        if text.startswith(prefix):
+            return text[len(prefix):]
+    return text

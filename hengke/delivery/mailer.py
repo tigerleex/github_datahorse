@@ -2,17 +2,50 @@
 
 安全提醒：SMTP 密码（多为"授权码"）只从 config/settings.json 读取，
 而这个文件被 .gitignore 排除，不会被提交到 GitHub。
+
+返回 ``DeliveryOutcome`` 而不是字符串：投递去重必须区分"发成功了"和"试过了"。
+旧版两者都写"已投递"，于是邮件挂掉的那天，程序以为发过了，第二天照样跳过。
 """
 
 from __future__ import annotations
 
 import smtplib
 import ssl
+from dataclasses import dataclass
 from email.message import EmailMessage
 from pathlib import Path
 
 from .. import constants
 from ..utils import mask_secret
+
+
+@dataclass(frozen=True)
+class DeliveryOutcome:
+    """一次投递的结果：``ok`` 决定要不要记成"已送达"，``detail`` 给人看。"""
+
+    ok: bool
+    detail: str
+
+    def __str__(self) -> str:               # 打印/日志里直接用，不必写 .detail
+        return self.detail
+
+    @property
+    def skipped(self) -> bool:
+        """渠道未启用/配置不全：不算成功，但也不该当成"发送失败"去告警。"""
+        return not self.ok and "跳过" in self.detail
+
+
+def _normalize_recipients(raw: object) -> list[str]:
+    """收件人统一成列表。
+
+    配置里写成 ``"a@x.com, b@y.com"`` 很常见；旧版直接 ``", ".join(字符串)``，
+    会把它逐字拆成单个字符，最后发出去的邮件收件人是 "a"、"@"、"x"。
+    """
+    if isinstance(raw, str):
+        return [item.strip() for item in raw.split(",") if item.strip()]
+    if isinstance(raw, (list, tuple)):
+        return [str(item).strip() for item in raw if str(item).strip()]
+    return []
 
 
 def send_report(
@@ -22,13 +55,15 @@ def send_report(
     html_body: str,
     pdf_path: Path,
     plain_text: str = "",
-) -> str:
-    """发送邮件，返回结果描述。配置不全时直接返回说明，不抛异常。"""
+) -> DeliveryOutcome:
+    """发送邮件，返回结果。配置不全时直接返回说明，不抛异常。"""
     if not email_config or not email_config.get("enabled"):
-        return "邮件未启用（config/settings.json 中 email.enabled = false），跳过发送。"
+        return DeliveryOutcome(
+            False, "邮件未启用（config/settings.json 中 email.enabled = false），跳过发送。"
+        )
 
     sender = email_config.get("sender") or email_config.get("username")
-    recipients = email_config.get("recipients") or []
+    recipients = _normalize_recipients(email_config.get("recipients"))
     missing = [
         key
         for key, value in {
@@ -40,7 +75,9 @@ def send_report(
         if not value
     ]
     if missing or not recipients:
-        return f"邮件配置不完整，缺少：{', '.join(missing) or 'recipients'}，已跳过。"
+        return DeliveryOutcome(
+            False, f"邮件配置不完整，缺少：{', '.join(missing) or 'recipients'}，已跳过。"
+        )
 
     message = EmailMessage()
     message["Subject"] = subject
@@ -89,9 +126,9 @@ def send_report(
                 detail = detail.replace(secret, mask_secret(secret))
             errors.append(detail)
             continue
-        return (
-            f"邮件已发送至 {', '.join(recipients)}"
-            f"（{host}:{candidate_port}）"
+        return DeliveryOutcome(
+            True,
+            f"邮件已发送至 {', '.join(recipients)}（{host}:{candidate_port}）",
         )
 
-    return "邮件发送失败（三个端口都试过）：" + "；".join(errors)
+    return DeliveryOutcome(False, "邮件发送失败（三个端口都试过）：" + "；".join(errors))

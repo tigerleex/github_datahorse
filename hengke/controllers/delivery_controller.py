@@ -28,33 +28,56 @@ def deliver(
     html_path: Path,
     pdf_path: Path,
 ) -> list[str]:
-    """执行全部投递渠道，返回每个渠道的结果描述。"""
+    """执行全部投递渠道，返回每个渠道的结果描述。
+
+    只有**至少一个渠道真的送达**，才把当天记为"已投递"。
+    旧版无条件 ``mark_delivered()``：邮件挂了、或压根没启用，
+    当天照样被标成已发，第二天去重逻辑直接跳过——用户以为收到了，其实没有。
+    """
     results: list[str] = []
 
     subject = _build_subject(report)
     html_body = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
     plain_text = _build_plain_text(report)
 
-    email_result = mailer.send_report(
+    email_outcome = mailer.send_report(
         settings.get("email", {}),
         subject=subject,
         html_body=html_body,
         pdf_path=pdf_path,
         plain_text=plain_text,
     )
-    logger.info("邮件：%s", email_result)
-    results.append("邮件：" + email_result)
+    logger.info("邮件：%s", email_outcome)
+    results.append("邮件：" + str(email_outcome))
 
-    wechat_result = wechat.push_summary(
+    wechat_outcome = wechat.push_summary(
         settings.get("wechat", {}),
         title=subject,
         content=_build_wechat_markdown(report),
     )
-    logger.info("微信：%s", wechat_result)
-    results.append("微信：" + wechat_result)
+    logger.info("微信：%s", wechat_outcome)
+    results.append("微信：" + str(wechat_outcome))
 
-    mark_delivered(report)
+    if email_outcome.ok or wechat_outcome.ok:
+        mark_delivered(report, channels=_delivered_channels(email_outcome, wechat_outcome))
+    else:
+        logger.warning(
+            "本次没有任何渠道送达（邮件 ok=%s、微信 ok=%s），不记为已投递，下次运行会重试",
+            email_outcome.ok,
+            wechat_outcome.ok,
+        )
+        results.append("投递未成功：本次不记为已投递，下次运行会重试。")
     return results
+
+
+def _delivered_channels(email_outcome: Any, wechat_outcome: Any) -> list[str]:
+    """本次真正送达的渠道名，写进状态文件，方便事后核对"到底哪条通了"。"""
+    channels = []
+    if getattr(email_outcome, "ok", False):
+        channels.append("email")
+    if getattr(wechat_outcome, "ok", False):
+        channels.append("wechat")
+    return channels
 
 
 # ---------------------------------------------------------------- 去重 / 告警
@@ -78,13 +101,18 @@ def should_deliver(report: DailyReport, *, force: bool = False) -> tuple[bool, s
     return True, ""
 
 
-def mark_delivered(report: DailyReport) -> None:
+def mark_delivered(report: DailyReport, *, channels: list[str] | None = None) -> None:
+    """记录"这一天的报告已经送达"。
+
+    ``channels`` 是本次真正成功的渠道；留空表示调用方只关心日期（测试/手工补记）。
+    """
     path = _delivery_state_path(report.instrument.key)
     write_json(
         path,
         {
             "last_report_date": report.report_date,
             "delivered_at": now_str(),
+            "channels": channels or [],
             "headline": report.headline,
         },
     )
@@ -101,7 +129,7 @@ def deliver_alert(settings: dict[str, Any], *, title: str, message: str) -> list
         settings.get("wechat", {}), title=title, content=message
     )
     logger.warning("告警微信：%s", wechat_result)
-    results.append("告警微信：" + wechat_result)
+    results.append("告警微信：" + str(wechat_result))
     return results
 
 

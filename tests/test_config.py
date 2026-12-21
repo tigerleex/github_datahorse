@@ -56,3 +56,27 @@ def test_bounds_are_enforced():
         config._validate(_settings(portfolio={"drawdown_ratio": -3}), source="test")
     with pytest.raises(config.ConfigError):
         config._validate(_settings(report={"history_bars": 30}), source="test")
+
+
+def test_corrupt_config_raises_instead_of_silent_fallback(tmp_path):
+    """settings.json 写坏了必须报错，不能悄悄换成示例配置（投递默认关闭）。
+
+    旧版 read_json() 把 JSONDecodeError 吞成 None，于是"配置坏了"和"没配置"
+    长得一模一样：程序照跑、投递悄悄关掉，用户以为今天没行情。
+    """
+    bad = tmp_path / "settings.json"
+    bad.write_text('{"email": {"enabled": true,}}', encoding="utf-8")   # 多一个逗号
+
+    with pytest.raises(config.ConfigError) as excinfo:
+        config.load_settings(bad)
+    assert "不是合法的 JSON" in str(excinfo.value)
+
+
+def test_missing_config_falls_back_to_example(tmp_path):
+    """文件真的不存在时才退回示例配置（并明确写进日志）。"""
+    missing = tmp_path / "nowhere" / "settings.json"
+    settings = config.load_settings(missing)
+    assert isinstance(settings, dict)
+    assert "report" in settings and "portfolio" in settings
+    # 示例配置里投递是关的，绝不能拿它去发占位邮箱
+    assert settings["email"]["enabled"] is False

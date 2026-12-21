@@ -1,10 +1,14 @@
 """威科夫结构图：一根 K 线一根 K 线地画，把"结构"变成看得见的东西。
 
 一张图里同时回答四个问题：
-    ① 现在在箱体的哪个位置       → 灰色虚线矩形（60 日箱体）
-    ② 短中期趋势谁在上面         → MA20 蓝线、MA60 橙线
-    ③ 上面压着谁、下面托着谁     → 红虚线阻力、绿虚线支撑
-    ④ 关键事件发生在哪天、什么价 → ①②③… 圈码标记（低点、高点、Spring、站上MA20、当前）
+    ① 现在在交易区间的哪个位置   → 灰色虚线矩形（SC→AR 划出的区间，不是固定 60 日箱体）
+    ② 上下边界在哪               → 红虚线阻力（区间上沿）、绿虚线支撑（ST/Test 低点）
+    ③ 关键事件发生在哪天、什么价 → ①②③… 圈码标记（SC/AR/ST/Spring/Test/SOS/LPS/SOW）
+    ④ 量能配合不配合             → 下方成交额柱，放量/缩量直接看得出来
+
+刻意**不画均线**：威科夫的图形语言是"区间 + 量 + 事件节点"，均线不属于这套工具箱。
+需要时可打开 ``constants.CHART_SHOW_MA`` 作为个人参考叠加（默认关闭，
+代码里保留了这个开关，但默认路径不会画出 MA20/MA60，别把默认行为当成"画了均线"）。
 
 实现上刻意做了"几何与渲染分离"：
     build_chart_geometry()  只算坐标，不关心输出格式
@@ -31,15 +35,17 @@ VOLUME_TOP = 372            # 成交量区上边界
 VOLUME_BOTTOM = 474
 AXIS_Y = 496                # 日期标签基线
 
-COLOR_UP = "#d94a38"
-COLOR_DOWN = "#2f9e6f"
+# 涨跌配色与报告其它部分共用 constants 里的定义（此前这里另存一份同值常量，
+# 改一处忘一处就会出现"网页红、PDF 绿"）
+COLOR_UP = constants.COLOR_UP
+COLOR_DOWN = constants.COLOR_DOWN
 COLOR_MA20 = "#4a7dff"
 COLOR_MA60 = "#f0a63c"
 COLOR_GRID = "#2a2f3a"
 COLOR_TEXT = "#c9ced8"
 COLOR_MUTED = "#7b8291"
-COLOR_BOX = "#8a8f99"
-COLOR_BG = "#12151c"
+COLOR_BOX = constants.COLOR_NEUTRAL
+COLOR_BG = constants.COLOR_BG
 
 
 def build_chart_geometry(

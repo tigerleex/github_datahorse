@@ -26,19 +26,6 @@ from . import wyckoff_events
 # 图上标记用的圈码，按时间顺序分配
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨"
 
-# 事件代号 → 图上短标签里的动作名（价格另拼，避免标签太长）
-_EVENT_SHORT = {
-    "SOW": "破位 SOW",
-    "SC": "抛售高潮 SC",
-    "AR": "自动反弹 AR",
-    "ST": "二次测试 ST",
-    "Spring": "弹簧 Spring",
-    "Test": "缩量测试 Test",
-    "SOS": "强势信号 SOS",
-    "SOS_PENDING": "SOS 待确认",
-    "LPS": "最后支撑 LPS",
-}
-
 # 事件代号 → 标记点类型（渲染层据此上色、决定标注放上还是放下）
 _EVENT_KIND = {
     "SOW": "sow",
@@ -167,7 +154,7 @@ def _chart_notes(result: wyckoff_events.WyckoffScan) -> list[str]:
         f"绿色虚线 = 区间下沿 {result.tr_low:,.2f}：这是 SC 打出来的最低点，也是“吸筹假设”的生死线。"
         f"收盘跌破且次日收不回，说明这里不是吸筹而是下跌中继，整个结构作废。"
         f"红色虚线 = 区间上沿 {result.tr_high:,.2f}：这是 AR 打出来的反弹高点，"
-        "必须**放量**收复才算 SOS（缩量上去一律按假突破处理）。"
+        "必须放量收复才算 SOS（缩量上去一律按假突破处理）。"
         f"另一条绿色虚线 {result.support:,.2f} 是 ST（二次测试）低点：它是回踩确认位，也是这套结构的证伪线。",
         "图上的圈码不是随意标的高低点，而是威科夫事件序列的节点：SC（恐慌抛售被接走）→ "
         "AR（买盘划出上沿）→ ST（回来试探还有多少卖压）→ Test（缩量，没人再卖）→ SOS（放量拿下上沿）。"
@@ -186,7 +173,8 @@ def _action_implication(result: wyckoff_events.WyckoffScan, ind: IndicatorSnapsh
     if result.phase_code == "Phase D":
         return (
             f"结构含义：SOS 已把价格送出区间上沿 {tr_high:,.2f}，威科夫进入 Phase D。"
-            f"标准动作是“等 LPS”：第一次缩量回踩 {tr_high:,.0f} 附近不破，那才是第二笔加仓位；"
+            f"按威科夫序列，接下来该看的是“LPS”：第一次缩量回踩 {tr_high:,.0f} 附近不破，"
+            "那才是有结构依据的第二个位置（不是必然上涨的保证）；"
             "没回踩就直接追，止损要放到区间里，风险收益比不划算。"
         )
     if result.phase_code in ("Phase B", "Phase B/C", "Phase C"):

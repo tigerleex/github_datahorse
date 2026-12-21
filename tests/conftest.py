@@ -59,3 +59,32 @@ def declining_then_breakdown() -> list[Bar]:
 
 def flat_bars(count: int = 10, price: float = 100.0) -> list[Bar]:
     return make_bars([price] * count)
+
+
+def range_breakdown_no_climax() -> tuple[list[Bar], str]:
+    """"深跌反弹 → 高位横盘 → 放量跌穿箱体下沿"，刻意**不出现**抛售高潮。
+
+    为什么需要这段夹具：SOW 的旧条件是"放量破 60 日新低"，完全包含于 SC 的条件里，
+    于是"没有 SC、只有 SOW"永远不可能同时成立，那条 Markdown 分支只是看起来修好了。
+    这里的箱体下沿（≈91.6）明显高于 60 日前的低点（≈79），所以跌破箱体时
+    **不创 60 日新低**，SC 探测器不会响应，而 SOW 必须响应。
+
+    返回 (bars, 破位日)，第二个值给断言核对"事件日期确实是那一天"。
+    """
+    closes = [80.0 + 1.0 * step for step in range(22)]              # 深跌后反弹：80 → 101
+    closes += [round(100.0 - 0.2 * step, 2) for step in range(1, 21)]  # 缓慢回落：99.8 → 96
+    closes += [95.5, 94.0] * 9 + [94.5, 95.0]                        # 高位横盘箱体（振幅 < 6%）
+    closes += [88.0]                                                 # 放量跌穿箱体下沿
+    volumes = [1_000_000_000.0] * (len(closes) - 1) + [3_000_000_000.0]
+    bars = make_bars(closes, volumes=volumes)
+    return bars, bars[-1].date
+
+
+def climax_on_last_bar() -> list[Bar]:
+    """最后一根 K 线就是抛售高潮（-6% + 3 倍量 + 60 日新低）。
+
+    用于验证"最后一根上的事件没有次日，因此 confirm_date 必须为空"。
+    """
+    closes = [100.0] * 120 + [94.0]
+    volumes = [1_000_000_000.0] * 120 + [3_000_000_000.0]
+    return make_bars(closes, volumes=volumes)

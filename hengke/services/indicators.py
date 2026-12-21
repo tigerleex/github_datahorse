@@ -147,9 +147,13 @@ def volume_ratio(bars: list[Bar], *, excluded_dates: set[str] | None = None) -> 
 
 
 def _mean_turnover(bars: list[Bar], excluded_dates: set[str] | None) -> float:
-    """窗口内有效成交量的均值；剔除质量层标记为异常的日期。"""
+    """窗口内有效成交量的均值；剔除质量层标记为异常的日期。
+
+    这里用函数内导入 ``quality``，是为了让"指标层不依赖质量层"的调用方
+    （例如只看指标的测试、卫星标的）不必先构造质量层；
+    模块级导入并不存在循环依赖，旧注释说"为避免循环导入"是错的。
+    """
     if excluded_dates is None:
-        # 延迟导入：quality 依赖 models，模块级导入会形成循环
         from .quality import abnormal_turnover_dates
 
         excluded_dates = abnormal_turnover_dates(bars, lookback=len(bars))

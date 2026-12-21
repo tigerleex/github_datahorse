@@ -14,8 +14,7 @@ import sys
 from pathlib import Path
 
 from .. import constants
-from ..controllers.report_controller import build_instrument
-from ..services import data_provider
+from ..services import data_provider, instruments
 from ..utils import now_str, setup_logging
 from .engine import RULE_COMPARISON, RunConfig, run_backtest
 
@@ -41,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     for key in [item.strip() for item in args.symbols.split(",") if item.strip()]:
-        instrument = build_instrument(key)
+        instrument = instruments.build_instrument(key)
         try:
             bars, meta = data_provider.fetch_daily_bars(
                 instrument, force_refresh=args.refresh, history_bars=args.bars

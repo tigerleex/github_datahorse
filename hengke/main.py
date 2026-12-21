@@ -20,7 +20,8 @@ from .utils import setup_logging
 from .views import console_view
 
 # 退出码严重度：数值越大越严重（多标的循环时取最大的那个）
-SEVERITY = {0: 0, 1: 1, 2: 2, 3: 3}
+# 4 = 配置不可用（main 里直接返回，不参与多标的比较）
+SEVERITY = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4}
 
 
 def _worse(current: int, candidate: int) -> int:
@@ -62,7 +63,16 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parse_args(argv)
     logger = setup_logging(args.verbose)
-    settings = report_controller.load_settings()
+
+    # 配置错误是"环境问题"，不是"程序 bug"：给一句人话 + 稳定退出码，
+    # 不要甩一整屏 traceback（定时任务日志里没人愿意读栈）。
+    try:
+        settings = report_controller.load_settings()
+    except config.ConfigError as exc:
+        logger.error("配置不可用：%s", exc)
+        print(f"配置不可用：{exc}")
+        print("提示：检查 config/settings.json 的 JSON 语法与字段名；示例见 config/settings.example.json")
+        return 4
 
     # 默认标的来自配置（portfolio.instrument），CLI 显式传 --symbols 时以 CLI 为准。
     # 旧版这里写死 constants.CORE_INSTRUMENT_KEY，配置里的 instrument 校验了却永远不生效。

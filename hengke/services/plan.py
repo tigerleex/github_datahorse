@@ -19,22 +19,51 @@ def build_plan(
     *,
     instrument_name: str = "恒生科技指数",
     opinions: list[Opinion] | None = None,
+    quality_level: str = "OK",
 ) -> Plan:
     """生成补仓档位、情景应对和今日动作。
 
     ``opinions`` 是圆桌结论。旧版只把它当文字展示，计划完全不看；
     这里至少让它影响两件事：今日动作的措辞、风险提示里的分歧说明。
+
+    ``quality_level`` 是数据体检等级（OK / WARN）：它决定每条建议后面那枚
+    "置信度"标签。数据存疑时建议照样给，但必须让读者知道它打了折——
+    这是评审反复提的"措辞要有触发/失效/置信度"。
     """
+    confidence = _confidence_label(quality_level)
     tranches = _build_tranches(ind)
     scenarios = _build_scenarios(ind, wyckoff)
     consensus = _consensus_note(opinions)
     return Plan(
         tranches=tranches,
         scenarios=scenarios,
-        today_actions=_today_actions(ind, wyckoff, position, tranches, consensus),
+        today_actions=_today_actions(ind, wyckoff, position, tranches, consensus, confidence),
         watch_items=_watch_items(ind, wyckoff),
-        risk_notes=_risk_notes(ind, position, instrument_name) + ([consensus] if consensus else []),
+        risk_notes=_risk_notes(ind, position, instrument_name)
+        + [_confidence_note(confidence)]
+        + ([consensus] if consensus else []),
     )
+
+
+def _confidence_label(quality_level: str) -> str:
+    """把数据质量映射成"建议置信度"。
+
+    这不是概率，只是**可信度分级**：数据 OK 时结构判定可信；
+    数据 WARN（例如最后一根K线陈旧几天）时，价位可以看、动作要打折。
+    """
+    return {"OK": "中", "WARN": "低"}.get(quality_level, "低")
+
+
+def _confidence_note(label: str) -> str:
+    return (
+        f"建议置信度：{label}（数据 OK 时记为「中」：结构性结论可执行，方向仍不确定；"
+        "数据存疑时降为「低」，只做价位参考，不按建议下单）。"
+    )
+
+
+def _triple(trigger: str, invalidate: str, confidence: str) -> str:
+    """统一的"触发 / 失效 / 置信度"三元组，附在每条动作后面。"""
+    return f"〔触发：{trigger}｜失效：{invalidate}｜置信度：{confidence}〕"
 
 
 def _consensus_note(opinions: list[Opinion] | None) -> str:
@@ -172,21 +201,52 @@ def _today_actions(
     position: Position,
     tranches: list[Tranche],
     consensus: str = "",
+    confidence: str = "中",
 ) -> list[str]:
+    """今日动作：每条都附"触发 / 失效 / 置信度"。
+
+    为什么必须带这三样：正文里的"今天按档小步加"读起来像指令，
+    而它其实是一个条件式判断。把触发条件、证伪条件、可信度写在同一条里，
+    读者才不用凭感觉决定要不要照做。
+    """
     actions: list[str] = []
     nearest = nearest_tranche(ind, tranches)
+    up_line = f"收盘站上 {wyckoff.resistance:,.0f} 且量比 ≥ {constants.BREAKOUT_VOLUME_RATIO}"
+    down_line = f"收盘有效跌破 {wyckoff.range_lower:,.0f} 且次日收不回"
 
     if wyckoff.bias == "偏空":
         actions.append(
             f"今天不主动买，只挂单：区间下沿 {wyckoff.range_lower:,.0f} 已被跌破，"
             "先等收盘重新站回区间内，再谈补仓。"
+            + _triple(
+                trigger=f"收盘重新站回 {wyckoff.range_lower:,.0f} 之上",
+                invalidate=down_line + "（已发生，继续等）",
+                confidence=confidence,
+            )
         )
     elif wyckoff.bias == "偏多":
-        actions.append("可以按最小单位试探性加一点，剩余资金等回踩确认后再用。")
+        actions.append(
+            "可以按最小单位试探性加一点，剩余资金等回踩确认后再用。"
+            + _triple(
+                trigger=up_line,
+                invalidate=f"收盘跌回 {wyckoff.support:,.0f} 之下",
+                confidence=confidence,
+            )
+        )
     else:
+        trigger_line = (
+            f"向上 {up_line}；向下触及{nearest.label} {nearest.trigger_price:,.0f}"
+            if nearest
+            else up_line
+        )
         actions.append(
             f"今天按兵不动，盯住 {wyckoff.support:,.0f}（支撑）与 {wyckoff.resistance:,.0f}"
             "（区间上沿）这两个价位，谁先被有效突破就按对应情景执行。"
+            + _triple(
+                trigger=trigger_line,
+                invalidate=f"收盘跌破 {wyckoff.support:,.0f}（结构失效线）",
+                confidence=confidence,
+            )
         )
 
     if nearest:
@@ -195,10 +255,17 @@ def _today_actions(
             actions.append(
                 f"价格距{nearest.label}（{nearest.trigger_price:,.0f}）只有 {abs(distance):.1f}%，"
                 "提前把这笔钱单独留出来，别被别的用途挪用。"
+                + _triple(
+                    trigger=f"收盘 ≤ {nearest.trigger_price:,.0f} 且当日跌幅未达恐慌线 "
+                    f"-{ind.atr_pct * 2:.1f}%",
+                    invalidate=f"单日跌幅超过 {ind.atr_pct * 2:.0f}%（恐慌长阴，当天不买）",
+                    confidence=confidence,
+                )
             )
 
     actions.append(
         "无论涨跌，今天都不做'一次性满仓'的决定——你还有三年时间，不需要在一天里解决所有问题。"
+        + _triple(trigger="任意", invalidate="不适用（纪律条款）", confidence=confidence)
     )
     if consensus:
         # 圆桌有分歧时，把"别押方向"这句话直接放进当天的动作里，而不是只留在观点区

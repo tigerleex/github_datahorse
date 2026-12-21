@@ -10,7 +10,7 @@ from html import escape
 
 from .. import constants
 from ..models import DailyReport
-from ..utils import fmt_amount, fmt_pct, fmt_price
+from ..utils import fmt_amount, fmt_pct, fmt_price, strip_label_prefix
 from . import wyckoff_chart
 
 
@@ -281,7 +281,7 @@ def render_html(report: DailyReport) -> str:
     <ul>{volume_notes_html}</ul>
     <div class="sub-title">三、标记点图例</div>
     {marks_html}
-    <div class="implication">结构对操作的含义：{escape(wyckoff.action_implication)}</div>
+    <div class="implication">对操作的含义：{escape(strip_label_prefix(wyckoff.action_implication))}</div>
   </div>
 
   <h2>圆桌会议（框架模拟）</h2>

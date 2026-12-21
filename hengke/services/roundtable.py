@@ -168,9 +168,10 @@ def _li_daxiao_speaker(ind: IndicatorSnapshot, position: Position, name: str) ->
     pnl = position.floating_pnl(ind.close)
     points = [
         f"当前价处于近 250 日的 {ind.percentile_long * 100:.0f}% 分位，距高点回撤 "
-        f"{ind.drawdown_from_long_high:+.1f}%——从三年维度看，这里是相对便宜的区域。",
+        f"{ind.drawdown_from_long_high:+.1f}%——只能说「价格在近三年低位」，"
+        "不能据此断定「便宜」：估值要看 PE/PB/股息率，本程序没有接入这些数据。",
         f"你目前浮亏 {pnl:+.1f}%，属于'账面难受但逻辑没坏'的状态，最忌讳的是在底部区域割肉。",
-        "但便宜不等于马上涨，用分批买入摊薄成本，比一次性抄底更符合人性。",
+        "但低位不等于马上涨，用分批买入摊薄成本，比一次性抄底更符合人性。",
     ]
     one_liner = "低位分批、长期持有是对的；但要把'分批'当纪律，不是当情绪出口。"
     return Opinion(
@@ -186,9 +187,10 @@ def _morgan_speaker(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> Opinion:
     """大摩派（模拟）：盈利、估值、流动性三支箭。"""
     points = [
         "估值的分母端看流动性：港股对美元利率与南向资金极度敏感，"
-        "这两项不改善，指数缺乏系统性抬估值的基础。",
+        "这两项不改善，指数缺乏系统性抬估值的基础（本程序未接入利率/南向资金数据，仅作方向提示）。",
         f"分子端看权重股盈利：恒生科技以互联网平台为主，盈利修复取决于广告、电商与云的增长，"
-        f"当前指数距高点回撤 {ind.drawdown_from_long_high:+.1f}%，说明市场已把不少悲观预期打进价格。",
+        f"当前指数距高点回撤 {ind.drawdown_from_long_high:+.1f}%，说明市场已把不少悲观预期打进价格——"
+        "但「盈利修复」本身属于待验证的判断，不是本程序算出来的结论。",
         f"技术面上结构为「{wyckoff.phase}」，与基本面'预期已低、催化未到'的判断一致。",
     ]
     one_liner = "赔率在改善，胜率还没确认；适合左侧小步建仓，不适合右侧重仓追。"
@@ -210,7 +212,9 @@ def _goldman_speaker(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> Opinion:
         f"向上有效突破则需要放量确认。",
         f"按 ATR {ind.atr:.0f} 点估算，未来一个月的正常波动区间约 "
         f"{ind.close - ind.atr * 4:,.0f}—{ind.close + ind.atr * 4:,.0f}。",
-        "我们倾向给'区间震荡'最高概率，因此策略应是低吸高不追，而不是追突破。",
+        "关于情景权重：本程序没有概率模型（无基准率、无似然估计），"
+        "所以不给百分比；只能说'没有新信息时，横盘是默认假设'，"
+        "因此策略是低吸高不追，而不是追突破。三条路径的触发条件见下方情景表。",
     ]
     one_liner = "把资金分成几份，让概率替你决定加多少，而不是让情绪决定。"
     return Opinion(

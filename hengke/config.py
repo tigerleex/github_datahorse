@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,20 +79,42 @@ class PortfolioOptions:
 def load_settings(path: Path | None = None) -> dict[str, Any]:
     """读取并校验配置。
 
-    找不到 ``settings.json`` 时用示例文件兜底（投递默认关闭），
-    但示例文件里的占位邮箱/授权码不会真的发出去——因为 ``enabled`` 为 false。
+    两种情况必须分开，否则"配置坏了"会被伪装成"没配置"：
+
+    - **文件不存在** → 退回示例配置（投递默认关闭），并在日志里明确说；
+    - **文件存在但读不出来**（JSON 语法错、编码错）→ 直接 ``ConfigError``。
+
+    旧版两者都走 ``read_json() or {}`` 的回退，于是把 settings.json 写坏一个逗号，
+    程序会拿示例配置继续跑、投递悄悄关掉，用户以为"今天没发"是没行情。
     """
     config_path = path or constants.CONFIG_PATH
-    raw = read_json(config_path)
-    if raw is None:
+    if not config_path.exists():
+        logger.warning("未找到 %s，改用示例配置（投递默认关闭）", config_path)
         raw = read_json(constants.CONFIG_EXAMPLE_PATH, default={}) or {}
         raw = _with_defaults(raw)
         _validate(raw, source=str(constants.CONFIG_EXAMPLE_PATH))
         return raw
 
+    raw = _read_config_file(config_path)
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{config_path} 的顶层必须是 JSON 对象，实际是 {type(raw).__name__}")
     raw = _with_defaults(raw)
     _validate(raw, source=str(config_path))
     return raw
+
+
+def _read_config_file(path: Path) -> Any:
+    """读取配置文件；语法/编码错误一律转成 ConfigError（带行号提示）。"""
+    try:
+        with path.open("r", encoding="utf-8") as fp:
+            return json.load(fp)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(
+            f"{path} 不是合法的 JSON（第 {exc.lineno} 行第 {exc.colno} 列：{exc.msg}）。"
+            "请检查是否多了/少了逗号、引号是否闭合；不会自动回退到示例配置。"
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path} 编码不是 UTF-8：{exc}") from exc
 
 
 def report_options(settings: dict[str, Any]) -> ReportOptions:

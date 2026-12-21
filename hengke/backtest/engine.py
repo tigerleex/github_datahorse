@@ -3,8 +3,10 @@
 三条硬纪律
 ----------
 1. **只用当日及之前的数据**：第 i 天决策时，只能看 ``bars[:i+1]``；
-2. **只用确认过的信号**：威科夫事件的 ``confirm_date`` <= 当日，才允许被当成信号，
-   否则就是把"事后才看得出"的 SC/SOS 当成"当天就能看见"的东西（前视偏差）；
+2. **只用"已经能看见"的信号**：威科夫事件在当天收盘时还只是候选，
+   要等次日（``confirm_date``）才算成立；所以凡是用到事件结论的地方
+   （如"下跌段不买"这条闸门），读的都是**上一交易日收盘**的扫描结果，
+   绝不用当天收盘才得出的判断去触发当天的成交；
 3. **成交按当日收盘价 + 双边成本**：不假设盘中更低的价格，也不忽略手续费。
 
 策略（与日报里的补仓方案一一对应）
@@ -12,7 +14,9 @@
 - 底仓：回测起点用 1/3 资金建底仓（模拟"已经浮亏 20% 的持仓"之前的建仓）；
 - 档位补仓：以起点价格为锚，向下 -8% / -16% / -26% / -36% 四档，权重 25/30/30/15，
   每档只执行一次；
-- 突破加仓：收盘站上 MA20 且量比达标（与日报"突破档"同一口径）；
+- 补仓闸门：昨日收盘若判定为 **Markdown（SOW 之后、尚无 SC 的下跌段）**，当天不买
+  ——对应日报"下跌段里任何反弹都只是修复，不构成买点"；
+- 突破加仓：收盘站上 MA20 且量比（5日/20日，与日报同口径）达标；
 - 结构离场：收盘有效跌破**同一条冻结的**交易区间下沿、且连续两日收不回 → 清仓；
   这条规则让"补仓"不至于变成"无限接刀"。
 
@@ -26,31 +30,48 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .. import constants
-from ..models import Bar
+from ..models import Bar, WyckoffEvent
 from ..services import wyckoff_events
 from .metrics import PerformanceMetrics, compute_metrics
 
-# 日报规则 vs 回测规则：报告里原样输出，凡是"简化"都写在明面上
+# 日报规则 vs 回测规则：报告里原样输出，凡是"简化"都写在明面上。
+# 每一行的"回测实现"都必须能在代码里指到具体位置（tests/test_backtest.py 会校验收敛）。
 RULE_COMPARISON: list[tuple[str, str, str]] = [
     (
         "档位触发",
-        "-8/-16/-26/-36% 四档，权重 25/30/30/15，每档一次",
-        "一致（锚点=回测起点价；实盘锚点是你的成本线）",
+        "-8/-16/-26/-36% 四档，权重 25/30/30/15，每档一次；锚点=你的成本线",
+        "同档位同权重；锚点=回测起点收盘价（回测没有真实成本，只能以起点为锚）",
     ),
     (
         "恐慌长阴",
-        "单日跌幅 > ATR14×2% 当天不买，等次日缩量止跌",
-        "一致（逐日重算 ATR14）",
+        f"单日跌幅 > ATR{constants.ATR_WINDOW}×2% 当天不买，等次日缩量止跌",
+        f"一致：逐日用前 {constants.ATR_WINDOW} 根算 ATR，阈值 = ATR{constants.ATR_WINDOW}×2%",
     ),
     (
         "突破加仓",
-        "收盘站上 MA20 且量比 ≥ 阈值",
-        "一致（MA20 是计划层的趋势参照，不参与威科夫判定）",
+        f"收盘站上 MA20 且量比（{constants.VOLUME_FAST}日/{constants.VOLUME_SLOW}日）≥ "
+        f"{constants.BREAKOUT_VOLUME_RATIO}",
+        f"一致：MA20 + 量比 {constants.VOLUME_FAST}日均额/{constants.VOLUME_SLOW}日均额，同一阈值",
     ),
     (
         "结构离场",
-        "收盘跌破区间下沿 0.5% 且次日仍收不回",
-        "一致（下沿在结构存续期内冻结，不随每日重算移动）",
+        f"收盘跌破区间下沿 {constants.WYCKOFF_BREAK_BUFFER * 100:.1f}% 且次日仍收不回 → 清仓",
+        "一致：连续 2 日收在**冻结**下沿（缓冲 -0.5%）之下即清仓；下沿在结构存续期内不动",
+    ),
+    (
+        "补仓闸门",
+        "结构处于下跌段（SOW 之后、尚无 SC）时只挂单不主动买",
+        "一致：用**上一交易日收盘**的扫描结果判断，当日 Markdown 则暂停档位与突破档买入",
+    ),
+    (
+        "事件确认",
+        "报告里的事件都带确认日，未确认的只作「待确认」提示",
+        "一致：事件只在 confirm_date 之后才被引用；当日事件不进决策",
+    ),
+    (
+        "异常成交额",
+        "成交额异常的日期从量比窗口中剔除",
+        "未做：剔除基线取的是全样本中位数，回测里照做会引入前视，故保留原始成交额",
     ),
     (
         "硬止损",
@@ -116,6 +137,28 @@ def _fmt(metrics: PerformanceMetrics) -> tuple[str, str, str, str]:
         f"{metrics.max_drawdown * 100:.1f}%",
         f"{metrics.sharpe:.2f}",
     )
+
+
+def confirmed_events(scan: wyckoff_events.WyckoffScan, as_of: str) -> list[WyckoffEvent]:
+    """挑出"到 ``as_of`` 这天为止，已经可以当作已知事实"的事件。
+
+    事件的 ``confirm_date`` 是它次一交易日：当天收盘才成立的东西，第二天才算数。
+    所以最后一个交易日上的事件永远不会出现在这个列表里——这正是我们要的纪律，
+    旧版把这份列表算出来又丢给一个没人用的下划线变量，等于承诺了却没落地。
+    """
+    return [
+        event
+        for event in scan.events
+        if event.is_confirmed and event.confirm_date and event.confirm_date <= as_of
+    ]
+
+
+def _event_suffix(events: list[WyckoffEvent]) -> str:
+    """把"当日已确认的事件"写进成交理由，便于事后审计这笔钱是为什么花的。"""
+    if not events:
+        return ""
+    recent = events[-3:]
+    return "；已确认事件：" + "、".join(f"{item.code}({item.date})" for item in recent)
 
 
 # ================================================================ 主流程
@@ -192,15 +235,14 @@ def run_backtest(bars: list[Bar], config: RunConfig | None = None) -> BacktestRe
 
         # ---- ① 当日可见的结构（只用前缀数据，事件还必须已过确认日）
         scan = wyckoff_events.scan(prefix[-constants.WYCKOFF_WINDOW - 30 :])
-        window_dates = {item.date for item in prefix}
-        confirmed = [
-            event
-            for event in scan.events
-            if event.is_confirmed
-            and event.confirm_date in window_dates
-            and event.confirm_date <= bar.date
-        ]
-        _ = confirmed                                  # 事件已确认性保留给后续规则扩展
+        confirmed = confirmed_events(scan, bar.date)
+
+        # ---- ①b 上一交易日收盘的结构结论（"已经能看见"的信号）
+        # 为什么不用当日的 scan：当日 bias/phase 是**收盘后**才得出的，
+        # 拿它去触发当日收盘的成交，等于用当天结果解释当天的动作。
+        # 这里读前一根 K 线为止的扫描，其事件全部已过确认日，才允许影响当天决策。
+        prev_scan = wyckoff_events.scan(prefix[-constants.WYCKOFF_WINDOW - 31 : -1])
+        markdown_regime = prev_scan.phase_code == "Markdown"
 
         # 区间重建（出现了新的 SC）→ 换一条新的下沿，破位计数重新开始
         if scan.tr_start and scan.tr_start != structure_start:
@@ -211,7 +253,8 @@ def run_backtest(bars: list[Bar], config: RunConfig | None = None) -> BacktestRe
             structure_low = scan.tr_low
 
         # ---- ② 结构离场（优先级最高：先保命，再谈加仓）
-        # 与日报口径一致：跌破"同一条"下沿 + 次日仍收不回，才算吸筹假设作废。
+        # 与日报口径完全一致：跌破"同一条"下沿 + 次日仍收不回，就算吸筹假设作废。
+        # 这里刻意**不再**叠加当日 bias 条件——那会让"日报说该清、回测不清"重演。
         just_exited = False
         if config.structure_exit and units > 0 and structure_low > 0:
             if bar.close < structure_low * (1 - constants.WYCKOFF_BREAK_BUFFER):
@@ -219,7 +262,7 @@ def run_backtest(bars: list[Bar], config: RunConfig | None = None) -> BacktestRe
             else:
                 break_streak = 0
 
-            if break_streak >= 2 and scan.bias == "偏空":
+            if break_streak >= 2:
                 sold = units
                 proceeds = sold * bar.close * (1 - config.fee_rate)
                 trade_pnls.append((bar.close * (1 - config.fee_rate) - avg_cost) * sold)
@@ -235,6 +278,7 @@ def run_backtest(bars: list[Bar], config: RunConfig | None = None) -> BacktestRe
                         reason=(
                             f"连续 2 日收在冻结下沿 {structure_low:,.2f} 之下"
                             f"（缓冲 {constants.WYCKOFF_BREAK_BUFFER * 100:.1f}%），吸筹假设作废"
+                            + _event_suffix(confirmed)
                         ),
                     )
                 )
@@ -265,8 +309,12 @@ def run_backtest(bars: list[Bar], config: RunConfig | None = None) -> BacktestRe
                 structure_low = scan.tr_low
 
         # ---- ④ 档位补仓：跌到锚点下方第 N 档，且当日不是恐慌长阴
-        if not just_exited and cash > config.initial_capital * 0.01:
-            panic_threshold = _atr_pct(prefix) * 2     # 与日报"ATR×2"同一口径
+        if (
+            not just_exited
+            and not markdown_regime
+            and cash > config.initial_capital * 0.01
+        ):
+            panic_threshold = _atr_pct(prefix) * 2     # 与日报"ATR14×2"同一口径
             panic = bar.pct_chg <= -panic_threshold
             for order, drop in enumerate(config.tranche_drops):
                 if order in executed_tranches:
@@ -293,15 +341,21 @@ def run_backtest(bars: list[Bar], config: RunConfig | None = None) -> BacktestRe
                             reason=(
                                 f"触及第 {order + 1} 档 {trigger:,.2f}（{drop * 100:+.0f}%），"
                                 f"当日跌 {bar.pct_chg:+.2f}% 未达恐慌线 -{panic_threshold:.1f}%"
+                                + _event_suffix(confirmed)
                             ),
                         )
                     )
                     break                       # 一天最多执行一档，避免同一天把子弹打光
 
         # ---- ⑤ 突破加仓：收盘站上 MA20 且量比达标（与日报"突破档"同口径）
-        if not breakout_done and not just_exited and cash > config.initial_capital * 0.01:
+        if (
+            not breakout_done
+            and not just_exited
+            and not markdown_regime
+            and cash > config.initial_capital * 0.01
+        ):
             ma20 = _moving_average(prefix, 20)
-            vol_ratio = _volume_ratio(prefix, 20)
+            vol_ratio = _volume_ratio(prefix, constants.VOLUME_SLOW)
             if (
                 ma20 > 0
                 and bar.close > ma20
@@ -323,6 +377,7 @@ def run_backtest(bars: list[Bar], config: RunConfig | None = None) -> BacktestRe
                         reason=(
                             f"收盘 {bar.close:,.2f} 站上 MA20 {ma20:,.2f}，"
                             f"量比 {vol_ratio:.2f} ≥ {constants.BREAKOUT_VOLUME_RATIO}"
+                            + _event_suffix(confirmed)
                         ),
                     )
                 )
@@ -459,23 +514,31 @@ def _moving_average(bars: list[Bar], period: int) -> float:
     return sum(bar.close for bar in bars[-period:]) / period
 
 
-def _volume_ratio(bars: list[Bar], period: int) -> float:
-    """当日成交额 ÷ 前 period 日均额（含当日），与日报量比同口径。"""
-    if len(bars) < period:
+def _volume_ratio(bars: list[Bar], period: int = constants.VOLUME_SLOW) -> float:
+    """量比 = 近 5 日均额 ÷ 近 20 日均额。
+
+    必须与 ``services.indicators.volume_ratio`` 同一公式：日报的量比是"5 日对 20 日"，
+    旧回测却写成"当日对 20 日（含当日）"，于是同一个"放量突破"在两边结论相反。
+    """
+    if len(bars) < period or period < constants.VOLUME_FAST:
         return 1.0
-    average = sum(bar.turnover_raw for bar in bars[-period:]) / period
-    return bars[-1].turnover_raw / average if average > 0 else 1.0
+    fast = sum(bar.turnover_raw for bar in bars[-constants.VOLUME_FAST:]) / constants.VOLUME_FAST
+    slow = sum(bar.turnover_raw for bar in bars[-period:]) / period
+    return fast / slow if slow > 0 else 1.0
 
 
-def _atr_pct(bars: list[Bar], period: int = constants.VOLUME_SLOW) -> float:
+def _atr_pct(bars: list[Bar], period: int = constants.ATR_WINDOW) -> float:
     """ATR(14) 占收盘价的百分比，用于定义"恐慌长阴"。
 
-    日报里这条线是 ``atr_pct * 2``；回测若写死 -2%，就会出现
-    "日报说今天不买、回测却在今天买入"的口径分裂。
+    日报里这条线是 ``atr_pct * 2``（``constants.ATR_WINDOW`` = 14）；回测若用别的周期，
+    就会出现"日报说今天不买、回测却在今天买入"的口径分裂。旧版默认值误用了
+    ``VOLUME_SLOW``（=20），对照表却写 ATR14——表跟代码各说各话。
     """
     if len(bars) < 2:
         return 1.0
     window = min(period, len(bars) - 1)
+    if window < 1:
+        return 1.0
     true_ranges: list[float] = []
     for index in range(len(bars) - window, len(bars)):
         bar = bars[index]

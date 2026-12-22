@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from .. import constants
@@ -21,6 +22,13 @@ from ..utils import http_get, is_cache_fresh, now_str, read_json, write_json
 TENCENT_KLINE_URL = (
     "https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param={code},day,,,{num}"
 )
+# 腾讯日K（指定起止日期）：param=代码,day,起,止,条数,
+# 与上面那个"只给条数"的接口不同，这个能按窗口往回翻，用来拼长历史。
+# 注意：条数超过 2000 两个接口都会返回 param error，故窗口按 640 根切。
+TENCENT_FQKLINE_URL = (
+    "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,{start},{end},{num},"
+)
+HISTORY_CHUNK_BARS = 640           # 单次窗口最多要多少根；640 个自然日约 430 根交易日，够用且不触上限
 # 新浪实时行情：必须带 Referer，否则 403
 SINA_QUOTE_URL = "https://hq.sinajs.cn/list={code}"
 SINA_REFERER = "https://finance.sina.com.cn"
@@ -189,6 +197,60 @@ def fetch_quote_snapshot(instrument: Instrument) -> dict[str, Any]:
     except (ValueError, IndexError):
         return {}
     return quote
+
+
+# ---------------------------------------------------------------- 长历史
+def download_long_history(
+    instrument: Instrument,
+    start_date: str,
+    *,
+    end_date: str | None = None,
+    chunk_bars: int = HISTORY_CHUNK_BARS,
+) -> list[Bar]:
+    """按"起止日期窗口"分段抓取长历史，合并成一条连续日线序列。
+
+    为什么要分段：``kline`` 接口只认"最近 N 根"且 N 上限 2000，
+    想拿到 2018 年那种更早的起点，必须用 ``fqkline`` 的 ``起,止`` 形态一窗一窗往回翻。
+    实测 2018-01 起的窗口每个约 430 根交易日，640 根的请求量既够用也不会触到 2000 上限。
+
+    返回按日期升序、去重后的 ``Bar`` 列表；某一段窗口没有数据（例如标的尚未发布）就跳过，
+    因此在指数发布日之前请求，结果会是"从发布日开始"，而不是报错——这一点对样本外很重要：
+    恒生科技 2020-07-27 之前根本没有日线，能拿到多少就是多少。
+    """
+    from datetime import date, timedelta
+
+    end = end_date or date.today().isoformat()
+    cursor = date.fromisoformat(start_date)
+    stop = date.fromisoformat(end)
+    collected: list[list[str]] = []
+    while cursor <= stop:
+        window_end = min(cursor + timedelta(days=chunk_bars), stop)
+        param = TENCENT_FQKLINE_URL.format(
+            code=instrument.tencent_code,
+            start=cursor.isoformat(),
+            end=window_end.isoformat(),
+            num=chunk_bars,
+        )
+        payload = json.loads(http_get(param))
+        node = payload.get("data", {}).get(instrument.tencent_code) or {}
+        rows = node.get("day") or node.get("qfqday") or []
+        collected.extend(rows)
+        cursor = window_end + timedelta(days=1)
+
+    if not collected:
+        raise RuntimeError(f"分段抓取未返回任何K线：{instrument.tencent_code} from {start_date}")
+    return _rows_to_bars(collected)
+
+
+def save_daily_cache(instrument: Instrument, bars: list[Bar]) -> Path:
+    """把一批日线写成标准缓存文件，供日报/回测/回放共用。
+
+    单独暴露出来，是为了让"长历史下载"和"日报取数"落到同一份缓存格式里：
+    否则回放脚本会读一份自己造的 JSON，字段一旦漂移就是两套口径。
+    """
+    cache_path = constants.CACHE_DIR / f"{instrument.key}_daily.json"
+    write_json(cache_path, _build_cache_payload(instrument, bars))
+    return cache_path
 
 
 # ---------------------------------------------------------------- 内部实现

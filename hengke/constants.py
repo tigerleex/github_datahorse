@@ -40,6 +40,18 @@ WATCHLIST: list[dict] = [
         "currency": "CNY",
         "role": "satellite",     # 观察/对冲标的，报告里做相对强弱对比
     },
+    {
+        "key": "hsi",
+        "name": "恒生指数",
+        "market": "hk",
+        "tencent_code": "hkHSI",
+        "sina_code": "hkHSI",
+        "currency": "HKD",
+        # 加它不是为了多一个持仓，而是为了"跨标的检验判据"：
+        # 恒生科技只有 2020-07 之后的历史，单靠它做不出真正的样本外；
+        # 恒生指数的日线能追到 1986 年，可以用同一套判据在更长历史上对照。
+        "role": "reference",
+    },
 ]
 
 CORE_INSTRUMENT_KEY = "hstech"
@@ -147,7 +159,8 @@ BREAKOUT_VOLUME_RATIO = 1.20      # 突破档的量能确认线：放量才算�
 HTTP_TIMEOUT = 20                  # 单次请求超时（秒）
 HTTP_RETRY = 3                     # 失败重试次数
 CACHE_TTL_HOURS = 12               # 缓存有效期：超过则重新下载
-HISTORY_BARS = 320                 # 首次下载多少根日K（够算 250 日均线）
+HISTORY_BARS = 320                 # 日报只下载多少根日K（够算 250 日均线）
+HISTORY_BARS_FULL = 2000           # 长历史下载上限：腾讯 day 接口实测 >2000 直接返回 param error
 CACHE_MAX_STALE_DAYS = 10           # 断网降级时，缓存最多允许陈旧多少自然日；超过则不再降级
 
 # ---------------------------------------------------------------- 数据质量

@@ -177,7 +177,9 @@ def _validate(settings: dict[str, Any], *, source: str) -> None:
         value = settings.get(section, {})
         if not isinstance(value, dict):
             raise ConfigError(f"{source} 的 {section} 段必须是对象，实际是 {type(value).__name__}")
-        unknown = set(value) - known
+        # 以 _ 开头的键是"写给人看的注释"，与 JSON 不允许注释这一限制的折中：
+        # 顶层 `_说明` 一直这么用，段内也放开同一规则，避免示例配置自己把自己判死。
+        unknown = {key for key in value if not key.startswith("_")} - known
         if unknown:
             raise ConfigError(
                 f"{source} 的 {section} 段有未知字段：{', '.join(sorted(unknown))}；"

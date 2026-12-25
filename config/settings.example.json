@@ -5,7 +5,16 @@
     "drawdown_ratio": -0.2,
     "position_units": 1.0,
     "planned_add_units": 1.0,
-    "cost_price": null
+    "cost_price": null,
+    "_positions_说明": "按标的覆盖上面四项。没配的标的仍用全局值；drawdown_ratio=0 且 cost_price=null 表示'没有成本基准，按现价起算'。",
+    "positions": {
+      "kc100": {
+        "drawdown_ratio": 0.0,
+        "position_units": 1.0,
+        "planned_add_units": 1.0,
+        "cost_price": null
+      }
+    }
   },
   "email": {
     "enabled": false,

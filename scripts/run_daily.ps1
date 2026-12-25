@@ -134,7 +134,12 @@ $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
 Write-Log "`r`n===== start $stamp ====="
 Write-Log "`r`ninterpreter: $PythonExe $($PyArgs -join ' ')"
 
-$output = & $PythonExe @PyArgs -m hengke.main @ExtraArgs 2>&1 | Out-String
+# 默认要出报告的标的：恒生科技（主标的+持仓）与科创100（用户实际持有的 ETF 标的）。
+# 放在这里而不是写进 settings.json 的 portfolio.instrument：后者是"默认单标的"，
+# 多标的靠 --symbols 表达。ExtraArgs 在其后传入，命令行显式给 --symbols 时以命令行为准。
+$DefaultSymbols = 'hstech,kc100'
+
+$output = & $PythonExe @PyArgs -m hengke.main --symbols $DefaultSymbols @ExtraArgs 2>&1 | Out-String
 $code = $LASTEXITCODE
 Write-Log $output
 Write-Log "`r`n===== end exitcode $code ====="

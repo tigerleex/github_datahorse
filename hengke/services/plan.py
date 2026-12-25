@@ -20,6 +20,7 @@ def build_plan(
     instrument_name: str = "恒生科技指数",
     opinions: list[Opinion] | None = None,
     quality_level: str = "OK",
+    instrument_market: str = "hk",
 ) -> Plan:
     """生成补仓档位、情景应对和今日动作。
 
@@ -29,6 +30,10 @@ def build_plan(
     ``quality_level`` 是数据体检等级（OK / WARN）：它决定每条建议后面那枚
     "置信度"标签。数据存疑时建议照样给，但必须让读者知道它打了折——
     这是评审反复提的"措辞要有触发/失效/置信度"。
+
+    ``instrument_market`` 决定"外部变量"那几条提示写的是港股还是 A 股口径。
+    同一份模板套到科创100 指数上时，说"南向资金与港元汇率"是错的；
+    宁可少写一条，也不能给读者一条与标的无关的风险提示。
     """
     confidence = _confidence_label(quality_level)
     tranches = _build_tranches(ind)
@@ -38,8 +43,8 @@ def build_plan(
         tranches=tranches,
         scenarios=scenarios,
         today_actions=_today_actions(ind, wyckoff, position, tranches, consensus, confidence),
-        watch_items=_watch_items(ind, wyckoff),
-        risk_notes=_risk_notes(ind, position, instrument_name)
+        watch_items=_watch_items(ind, wyckoff, instrument_market),
+        risk_notes=_risk_notes(ind, position, instrument_name, instrument_market)
         + [_confidence_note(confidence)]
         + ([consensus] if consensus else []),
     )
@@ -86,7 +91,7 @@ def build_headline(
     ind: IndicatorSnapshot, wyckoff: WyckoffView, position: Position, plan: Plan
 ) -> str:
     """报告顶部的一句话结论。"""
-    pnl = position.floating_pnl(ind.close)
+    pnl_text = position.pnl_text(ind.close)
     nearest = nearest_tranche(ind, plan.tranches)
     if wyckoff.bias == "偏空":
         core = "结构仍偏弱，今天以观望和挂单为主，不抢反弹"
@@ -98,7 +103,7 @@ def build_headline(
         core = "多空僵持，维持底仓，等方向明朗再动"
 
     tail = f"；最近一档在 {nearest.trigger_price:,.0f}（{nearest.drop_pct:+.1f}%）" if nearest else ""
-    return f"{core}。当前 {ind.close:,.0f} 点、浮亏 {pnl:+.1f}%{tail}。"
+    return f"{core}。当前 {ind.close:,.0f} 点、{pnl_text}{tail}。"
 
 
 # ---------------------------------------------------------------- 档位
@@ -280,7 +285,7 @@ def _today_actions(
 
 
 # ---------------------------------------------------------------- 关注与风险
-def _watch_items(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> list[str]:
+def _watch_items(ind: IndicatorSnapshot, wyckoff: WyckoffView, market: str = "hk") -> list[str]:
     """持续关注清单。顺序即优先级：威科夫价位在前，均线只作为"另一套框架"的参考。"""
     items = [
         f"区间上沿 {wyckoff.resistance:,.0f}：放量收上去才是 SOS，缩量上去一律当假突破。",
@@ -293,12 +298,20 @@ def _watch_items(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> list[str]:
             f"MA20（{ma20:,.0f}）：属于 CIS / 趋势跟踪的参照，不是威科夫指标，"
             "只用来判断短期成本重心，不参与结构定性。"
         )
-    items.extend(
-        [
-            "南向资金与美元流动性：港股定价的两大外部变量，影响估值修复的速度。",
-            "权重股（互联网平台、硬件、新能源车）的业绩与指引：决定指数盈利端的弹性。",
-        ]
-    )
+    if market == "hk":
+        items.extend(
+            [
+                "南向资金与美元流动性：港股定价的两大外部变量，影响估值修复的速度。",
+                "权重股（互联网平台、硬件、新能源车）的业绩与指引：决定指数盈利端的弹性。",
+            ]
+        )
+    else:
+        items.extend(
+            [
+                "两融余额与 ETF 申赎：A 股成长的增量资金主要来自这两处，缩量下行时先看它们有没有转为净流出。",
+                "权重股（半导体、医疗器械、新材料）的业绩与指引：科创 100 的盈利弹性集中在这里。",
+            ]
+        )
     return items
 
 
@@ -331,7 +344,9 @@ def exposure_warnings(position_drawdown_pct: float | None = None) -> list[str]:
     return warnings
 
 
-def _risk_notes(ind: IndicatorSnapshot, position: Position, name: str) -> list[str]:
+def _risk_notes(
+    ind: IndicatorSnapshot, position: Position, name: str, market: str = "hk"
+) -> list[str]:
     """风险提示：先讲硬预算（暴露、现金、单笔亏损），再讲标的层面的风险。"""
     exposure = planned_exposure()
     cash_left = 1.0 - exposure
@@ -345,7 +360,20 @@ def _risk_notes(ind: IndicatorSnapshot, position: Position, name: str) -> list[s
         f"单一标的（{name}）占总资产建议不超过 {constants.RISK_MAX_SINGLE_WEIGHT * 100:.0f}%，"
         "补仓前先算清楚这个上限（超过只作提示；你的三年持有计划本身就更集中，请自行权衡）。",
         "不使用融资、不借钱补仓：浮亏 20% 时加杠杆，是把回撤放大成爆仓。",
-        "港股以港元计价，人民币投资者需考虑汇率波动对最终收益的侵蚀。",
-        "三年持有期意味着中途可能再经历一次 30% 以上的回撤，仓位必须让自己睡得着。",
     ]
+    if market == "hk":
+        notes.extend(
+            [
+                "港股以港元计价，人民币投资者需考虑汇率波动对最终收益的侵蚀。",
+                "三年持有期意味着中途可能再经历一次 30% 以上的回撤，仓位必须让自己睡得着。",
+            ]
+        )
+    else:
+        notes.extend(
+            [
+                "A 股以人民币计价、无汇率敞口，但科创板单日波动更大（指数单日 ±3% 属常态），"
+                "同样的仓位对账户的回撤感受会比港股更剧烈。",
+                "三年持有期意味着中途可能再经历一次 30% 以上的回撤，仓位必须让自己睡得着。",
+            ]
+        )
     return notes

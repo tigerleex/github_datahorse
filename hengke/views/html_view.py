@@ -22,12 +22,19 @@ def render_html(report: DailyReport) -> str:
     position = report.position
     pnl = position.floating_pnl(ind.close)
     cost = position.resolve_cost(ind.close)
+    # 无成本基准时不能显示"成本线（推算）＋浮亏 +0.0%"：那是把现价当成本
+    cost_note = (
+        f"{'浮亏' if pnl < 0 else '浮盈'} {pnl:+.1f}%"
+        if position.has_cost_basis
+        else "未设成本基准（按现价起算）"
+    )
+    cost_label = "成本线（推算）" if position.has_cost_basis else "成本线"
 
     change_class = "up" if ind.pct_chg >= 0 else "down"
 
     kpis = [
         ("最新收盘", fmt_price(ind.close), fmt_pct(ind.pct_chg), change_class),
-        ("成本线（推算）", fmt_price(cost), f"浮亏 {pnl:+.1f}%", "down" if pnl < 0 else "up"),
+        (cost_label, fmt_price(cost), cost_note, "down" if pnl < 0 else "up"),
         ("MA20 偏离", fmt_pct(ind.ma_deviation.get(20, 0.0)), f"MA20 {fmt_price(ind.ma.get(20, 0))}（趋势参考，非威科夫指标）", ""),
         ("ATR(14)", fmt_price(ind.atr), f"日均波动 {ind.atr_pct:.2f}%", ""),
         ("RSI(14)", f"{ind.rsi:.1f}", _rsi_word(ind.rsi), ""),

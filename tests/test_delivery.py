@@ -17,6 +17,7 @@ import pytest
 
 from hengke.controllers import delivery_controller
 from hengke.delivery import mailer
+from hengke.models import Position
 
 
 @pytest.fixture()
@@ -29,7 +30,9 @@ def stub_report(monkeypatch, tmp_path):
         for i, (price, drop) in enumerate([(92.0, -8.0), (84.0, -16.0), (74.0, -26.0)])
     ]
     indicators = SimpleNamespace(close=100.0, pct_chg=1.23, low_mid=95.0, high_mid=105.0)
-    position = SimpleNamespace(floating_pnl=lambda price: -20.0)
+    # 用真实的 Position，不用 SimpleNamespace：投递层现在读 pnl_text()/has_cost_basis，
+    # 假对象会把"接口被改坏了"这种真问题掩盖成一条普通的 AttributeError。
+    position = Position(currency="HKD", drawdown_ratio=-0.2, cost_price=None)
     wyckoff = SimpleNamespace(phase="吸筹", bias="中性", support=92.0, resistance=110.0)
     plan = SimpleNamespace(today_actions=["不主动买，等回踩"], tranches=tranches)
 

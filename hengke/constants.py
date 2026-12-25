@@ -41,6 +41,19 @@ WATCHLIST: list[dict] = [
         "role": "satellite",     # 观察/对冲标的，报告里做相对强弱对比
     },
     {
+        "key": "kc100",
+        "name": "科创100指数",
+        "market": "cn",
+        "tencent_code": "sh000698",
+        "sina_code": "sh000698",
+        "currency": "CNY",
+        # 加它的理由：用户实际持有科创100ETF，且这个指数 2025-09 以来
+        # 走完一整轮"暴跌—反弹—派发—破位"，是检验 v4 事件判据的最好样本。
+        # role 仍写 satellite：_build_satellite 取"第一个 satellite"，
+        # 而它在 chinext 之后，所以恒生科技报告的对照标的仍是创业板指，行为不变。
+        "role": "satellite",
+    },
+    {
         "key": "hsi",
         "name": "恒生指数",
         "market": "hk",

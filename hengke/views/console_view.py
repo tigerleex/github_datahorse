@@ -17,7 +17,7 @@ def print_summary(report: DailyReport) -> None:
     print("=" * 68)
     print(f"{report.instrument.name} · 数据截止 {report.report_date}")
     print("=" * 68)
-    print(f"收盘 {fmt_price(ind.close)}  {fmt_pct(ind.pct_chg)}   浮亏 {pnl:+.1f}%")
+    print(f"收盘 {fmt_price(ind.close)}  {fmt_pct(ind.pct_chg)}   {report.position.pnl_text(ind.close)}")
     print(f"结构：{report.wyckoff.phase}（{report.wyckoff.bias}）")
     print(f"支撑 {report.wyckoff.support:,.0f} / 阻力 {report.wyckoff.resistance:,.0f}")
     print(f"量比 {ind.volume_ratio:.2f} | RSI {ind.rsi:.1f} | 250日分位 {ind.percentile_long * 100:.0f}%")

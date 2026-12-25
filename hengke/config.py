@@ -33,7 +33,13 @@ class ConfigError(RuntimeError):
 
 # 每个配置段允许出现的键；写错名字会被抓出来，而不是静默忽略
 _KNOWN_KEYS: dict[str, set[str]] = {
-    "portfolio": {"instrument", "drawdown_ratio", "position_units", "planned_add_units", "cost_price"},
+    "portfolio": {
+        "instrument", "drawdown_ratio", "position_units", "planned_add_units", "cost_price",
+        # 按标的覆盖：{"kc100": {"drawdown_ratio": 0.0, ...}}。
+        # 加这一层的原因：WATCHLIST 一旦不止一个标的（恒生科技 + 科创100），
+        # 全局只有一个 drawdown_ratio，第二个标的的"浮亏 20%"必然是编出来的。
+        "positions",
+    },
     "report": {"cache_ttl_hours", "history_bars"},
     "email": {
         "enabled", "smtp_host", "smtp_port", "use_ssl",
@@ -42,6 +48,10 @@ _KNOWN_KEYS: dict[str, set[str]] = {
     "wechat": {"enabled", "channel", "webhook_url", "serverchan_key", "pushplus_token"},
 }
 
+# portfolio.positions 里每个标的能覆盖的字段：只允许"跟持仓有关"的四项，
+# 不允许改 instrument（那会让 key 与标的自己打架）
+_POSITION_OVERRIDE_KEYS = {"drawdown_ratio", "position_units", "planned_add_units", "cost_price"}
+
 DEFAULTS: dict[str, dict[str, Any]] = {
     "portfolio": {
         "instrument": constants.CORE_INSTRUMENT_KEY,
@@ -49,6 +59,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "position_units": 1.0,
         "planned_add_units": 1.0,
         "cost_price": None,
+        "positions": {},
     },
     "report": {
         "cache_ttl_hours": constants.CACHE_TTL_HOURS,
@@ -125,14 +136,26 @@ def report_options(settings: dict[str, Any]) -> ReportOptions:
     )
 
 
-def portfolio_options(settings: dict[str, Any]) -> PortfolioOptions:
+def portfolio_options(
+    settings: dict[str, Any], instrument_key: str | None = None
+) -> PortfolioOptions:
+    """``portfolio`` 段的强类型视图；给了 ``instrument_key`` 就叠加该标的的覆盖值。
+
+    合并顺序：DEFAULTS → portfolio 段 → portfolio.positions[key]。
+    ``instrument_key`` 为空时退回全局值（旧行为，供只用单标的的调用方与测试使用）。
+    """
     section = settings.get("portfolio", {})
-    cost = section.get("cost_price")
+    overrides = section.get("positions") or {}
+    merged: dict[str, Any] = dict(section)
+    if instrument_key:
+        merged.update(overrides.get(instrument_key) or {})
+
+    cost = merged.get("cost_price")
     return PortfolioOptions(
         instrument=str(section.get("instrument", constants.CORE_INSTRUMENT_KEY)),
-        drawdown_ratio=float(section.get("drawdown_ratio", -0.20)),
-        position_units=float(section.get("position_units", 1.0)),
-        planned_add_units=float(section.get("planned_add_units", 1.0)),
+        drawdown_ratio=float(merged.get("drawdown_ratio", -0.20)),
+        position_units=float(merged.get("position_units", 1.0)),
+        planned_add_units=float(merged.get("planned_add_units", 1.0)),
         cost_price=float(cost) if cost not in (None, "", 0) else None,
     )
 
@@ -201,3 +224,63 @@ def _validate(settings: dict[str, Any], *, source: str) -> None:
             f"portfolio.instrument={instrument_key} 不在 WATCHLIST 中；"
             f"可选：{', '.join(sorted(known_instruments))}"
         )
+
+    _validate_position_overrides(settings["portfolio"].get("positions"), source, known_instruments)
+
+
+def _validate_position_overrides(
+    overrides: Any, source: str, known_instruments: set[str]
+) -> None:
+    """校验 ``portfolio.positions``：key 必须是观察标的，字段必须是持仓四项。
+
+    这里宁可报错也不静默忽略——"改了配置却没生效"是本项目历史上反复出现的坑，
+    而按标的覆盖一旦写错 key（例如写成 ``kc100指数``），表现出来正是"配置没生效"。
+    """
+    if overrides in (None, {}):
+        return
+    if not isinstance(overrides, dict):
+        raise ConfigError(
+            f"{source} 的 portfolio.positions 必须是对象（key → 覆盖项），"
+            f"实际是 {type(overrides).__name__}"
+        )
+    for key, item in overrides.items():
+        if key not in known_instruments:
+            raise ConfigError(
+                f"{source} 的 portfolio.positions.{key} 不是 WATCHLIST 中的标的；"
+                f"可选：{', '.join(sorted(known_instruments))}"
+            )
+        if not isinstance(item, dict):
+            raise ConfigError(
+                f"{source} 的 portfolio.positions.{key} 必须是对象，实际是 {type(item).__name__}"
+            )
+        unknown = set(item) - _POSITION_OVERRIDE_KEYS
+        if unknown:
+            raise ConfigError(
+                f"{source} 的 portfolio.positions.{key} 有未知字段：{', '.join(sorted(unknown))}；"
+                f"可用字段：{', '.join(sorted(_POSITION_OVERRIDE_KEYS))}"
+            )
+        try:
+            ratio = float(item.get("drawdown_ratio", -0.20))
+            units = float(item.get("position_units", 1.0))
+            planned = float(item.get("planned_add_units", 1.0))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(
+                f"{source} 的 portfolio.positions.{key} 字段类型不对：{exc}"
+            ) from exc
+        if not -1.0 <= ratio <= 5.0:
+            raise ConfigError(
+                f"{source} 的 portfolio.positions.{key}.drawdown_ratio 应在 [-1, 5] 之间"
+            )
+        if units <= 0 or planned < 0:
+            raise ConfigError(
+                f"{source} 的 portfolio.positions.{key}：position_units 必须为正，"
+                "planned_add_units 不能为负"
+            )
+        cost = item.get("cost_price")
+        if cost not in (None, "", 0):
+            try:
+                float(cost)
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(
+                    f"{source} 的 portfolio.positions.{key}.cost_price 必须是数字或 null：{exc}"
+                ) from exc

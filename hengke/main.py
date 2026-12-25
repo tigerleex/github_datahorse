@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.no_deliver:
                 for line in delivery_controller.deliver_alert(
                     settings,
-                    title="【恒生科技跟踪】取数失败，今日报告未生成",
+                    title=f"【{symbol}】取数失败，今日报告未生成",
                     message=str(exc),
                 ):
                     print(line)

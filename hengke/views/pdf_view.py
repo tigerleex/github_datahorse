@@ -164,7 +164,9 @@ def _section_kpi(report: DailyReport, s: dict) -> list:
     cost = report.position.resolve_cost(ind.close)
 
     rows = [
-        ["最新收盘", fmt_price(ind.close), "成本线（推算）", fmt_price(cost)],
+        ["最新收盘", fmt_price(ind.close),
+         "成本线（推算）" if report.position.has_cost_basis else "成本线（未设基准）",
+         fmt_price(cost)],
         ["浮动盈亏", f"{pnl:+.1f}%", "MA20 偏离", fmt_pct(ind.ma_deviation.get(20, 0.0))],
         ["ATR(14)", f"{fmt_price(ind.atr)}（{ind.atr_pct:.2f}%）", "RSI(14)", f"{ind.rsi:.1f}"],
         ["量比", f"{ind.volume_ratio:.2f}", "250日分位", f"{ind.percentile_long * 100:.0f}%"],

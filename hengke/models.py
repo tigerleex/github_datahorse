@@ -116,6 +116,27 @@ class Position:
             return 0.0
         return (current_price - cost) / cost * 100
 
+    @property
+    def has_cost_basis(self) -> bool:
+        """有没有真实的成本基准。
+
+        两种情况下"浮亏"是编出来的，不能当成事实展示：
+        ① 配置没给 cost_price，也没给负的 drawdown_ratio（观察标的、新加的标的都是这种）；
+        ② 给了 -100% 这种无意义的比例（已归零，反推不出成本）。
+        这时 ``resolve_cost`` 会退回现价，盈亏必然显示 +0.0%——
+        如果不加区分，报告会出现"浮亏 +0.0%"这种自相矛盾的读法。
+        """
+        if self.cost_price and self.cost_price > 0:
+            return True
+        return -1.0 < self.drawdown_ratio < 0
+
+    def pnl_text(self, current_price: float) -> str:
+        """统一的盈亏措辞：有成本基准说"浮亏/浮盈"，没有就明说按现价起算。"""
+        pnl = self.floating_pnl(current_price)
+        if not self.has_cost_basis:
+            return f"浮动 {pnl:+.1f}%（未设成本基准，按现价起算）"
+        return f"{'浮亏' if pnl < 0 else '浮盈'} {pnl:+.1f}%"
+
 
 @dataclass
 class Tranche:

@@ -136,10 +136,9 @@ def deliver_alert(settings: dict[str, Any], *, title: str, message: str) -> list
 # ---------------------------------------------------------------- 文案
 def _build_subject(report: DailyReport) -> str:
     ind = report.indicators
-    pnl = report.position.floating_pnl(ind.close)
     return (
         f"【{report.instrument.name}】{report.report_date} 跟踪日报 "
-        f"收{fmt_price(ind.close)}（{fmt_pct(ind.pct_chg)}）浮亏{pnl:+.1f}%"
+        f"收{fmt_price(ind.close)}（{fmt_pct(ind.pct_chg)}）{report.position.pnl_text(ind.close)}"
     )
 
 
@@ -165,7 +164,6 @@ def _build_plain_text(report: DailyReport) -> str:
 def _build_wechat_markdown(report: DailyReport) -> str:
     """微信推送正文：控制长度，只保留能立刻用上的信息。"""
     ind = report.indicators
-    pnl = report.position.floating_pnl(ind.close)
     actions = "\n".join(f"- {action}" for action in report.plan.today_actions[:2])
     # 复用计划层的选档逻辑：这里必须显示"下一个会触发的档"，
     # 旧版用循环覆盖，档位按跌幅从 -8% 排到 -36%，结果永远显示最远、最难触发的那一档。
@@ -176,7 +174,7 @@ def _build_wechat_markdown(report: DailyReport) -> str:
         else "当前无下方档位"
     )
     return (
-        f"**收盘** {fmt_price(ind.close)}（{fmt_pct(ind.pct_chg)}）　浮亏 {pnl:+.1f}%\n"
+        f"**收盘** {fmt_price(ind.close)}（{fmt_pct(ind.pct_chg)}）　{report.position.pnl_text(ind.close)}\n"
         f"**结构** {report.wyckoff.phase} · {report.wyckoff.bias}\n"
         f"**关键位** 支撑 {report.wyckoff.support:,.0f} / 阻力 {report.wyckoff.resistance:,.0f}\n"
         f"{level_line}\n\n"

@@ -24,13 +24,19 @@ def build_roundtable(
     position: Position,
     *,
     instrument_name: str = "恒生科技指数",
+    instrument_market: str = "hk",
 ) -> list[Opinion]:
-    """生成五方发言。"""
+    """生成五方发言。
+
+    ``instrument_market`` 只影响大摩那一段的"外部变量"口径
+    （港股看美元利率与南向资金，A 股看两融与 ETF 申赎）——
+    换标的时不能把港股的说法原样搬过去。
+    """
     return [
         _wyckoff_speaker(ind, wyckoff, instrument_name),
         _cis_speaker(ind, wyckoff, position),
         _li_daxiao_speaker(ind, position, instrument_name),
-        _morgan_speaker(ind, wyckoff),
+        _morgan_speaker(ind, wyckoff, instrument_market),
         _goldman_speaker(ind, wyckoff),
     ]
 
@@ -133,8 +139,13 @@ def _cis_speaker(
         f"头寸：ATR {atr:,.1f} 点（{ind.atr_pct:.1f}%）说明两天正常波动就能吃掉"
         f" {ind.atr_pct * 2:.1f}%，仓位必须按波动率配。第一笔试仓只投计划补仓量的 "
         f"{first_add_value * 100:.0f}%（约 {first_add_value:.2f} 份），亏了不加，对了才加。",
-        f"为什么现在仍值得关注：你浮亏 {pnl:+.1f}%，成本在 {position.resolve_cost(ind.close):,.0f}，"
-        "这意味着上方任何反弹都会遇到解套盘抛压。所以我的做法是'用新钱在低位建新仓'，"
+        f"为什么现在仍值得关注：{position.pnl_text(ind.close)}，" + (
+            f"成本在 {position.resolve_cost(ind.close):,.0f}，"
+            "这意味着上方任何反弹都会遇到解套盘抛压。"
+            if position.has_cost_basis
+            else "本标的还没设成本基准（按现价起算），所以下面只谈'新钱怎么建新仓'。"
+        )
+        + "所以我的做法是'用新钱在低位建新仓'，"
         "而不是'用新钱去救旧仓'——两者在账面上一样，在纪律上完全不同。",
     ]
 
@@ -165,12 +176,16 @@ def _cis_speaker(
 
 def _li_daxiao_speaker(ind: IndicatorSnapshot, position: Position, name: str) -> Opinion:
     """李大霄派：长期、价值、分批、不追高。"""
-    pnl = position.floating_pnl(ind.close)
     points = [
         f"当前价处于近 250 日的 {ind.percentile_long * 100:.0f}% 分位，距高点回撤 "
         f"{ind.drawdown_from_long_high:+.1f}%——只能说「价格在近三年低位」，"
         "不能据此断定「便宜」：估值要看 PE/PB/股息率，本程序没有接入这些数据。",
-        f"你目前浮亏 {pnl:+.1f}%，属于'账面难受但逻辑没坏'的状态，最忌讳的是在底部区域割肉。",
+        f"你目前{position.pnl_text(ind.close)}，"
+        + (
+            "属于'账面难受但逻辑没坏'的状态，最忌讳的是在底部区域割肉。"
+            if position.has_cost_basis
+            else "本标的未设成本基准，那就从今天起算：分批建仓的每一笔都记下自己的成本。"
+        ),
         "但低位不等于马上涨，用分批买入摊薄成本，比一次性抄底更符合人性。",
     ]
     one_liner = "低位分批、长期持有是对的；但要把'分批'当纪律，不是当情绪出口。"
@@ -183,13 +198,29 @@ def _li_daxiao_speaker(ind: IndicatorSnapshot, position: Position, name: str) ->
     )
 
 
-def _morgan_speaker(ind: IndicatorSnapshot, wyckoff: WyckoffView) -> Opinion:
+def _morgan_speaker(ind: IndicatorSnapshot, wyckoff: WyckoffView, market: str = "hk") -> Opinion:
     """大摩派（模拟）：盈利、估值、流动性三支箭。"""
+    if market == "hk":
+        liquidity = (
+            "估值的分母端看流动性：港股对美元利率与南向资金极度敏感，"
+            "这两项不改善，指数缺乏系统性抬估值的基础（本程序未接入利率/南向资金数据，仅作方向提示）。"
+        )
+        earnings = (
+            f"分子端看权重股盈利：恒生科技以互联网平台为主，盈利修复取决于广告、电商与云的增长，"
+        )
+    else:
+        liquidity = (
+            "估值的分母端看流动性：A 股成长股对无风险利率与两融余额、ETF 申赎更敏感，"
+            "增量资金不回来，指数只能靠存量博弈（本程序未接入利率/两融数据，仅作方向提示）。"
+        )
+        earnings = (
+            f"分子端看权重股盈利：科创 100 以半导体、医疗器械、新材料为主，盈利弹性取决于"
+            "国产替代订单与设备资本开支，"
+        )
     points = [
-        "估值的分母端看流动性：港股对美元利率与南向资金极度敏感，"
-        "这两项不改善，指数缺乏系统性抬估值的基础（本程序未接入利率/南向资金数据，仅作方向提示）。",
-        f"分子端看权重股盈利：恒生科技以互联网平台为主，盈利修复取决于广告、电商与云的增长，"
-        f"当前指数距高点回撤 {ind.drawdown_from_long_high:+.1f}%，说明市场已把不少悲观预期打进价格——"
+        liquidity,
+        earnings
+        + f"当前指数距高点回撤 {ind.drawdown_from_long_high:+.1f}%，说明市场已把不少悲观预期打进价格——"
         "但「盈利修复」本身属于待验证的判断，不是本程序算出来的结论。",
         f"技术面上结构为「{wyckoff.phase}」，与基本面'预期已低、催化未到'的判断一致。",
     ]

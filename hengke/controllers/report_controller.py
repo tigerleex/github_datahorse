@@ -69,7 +69,8 @@ def build_report(
     """生成一份完整的日报对象（不落盘、不发信）。"""
     instrument = build_instrument(instrument_key)
     report_opts = config.report_options(settings)
-    portfolio_opts = config.portfolio_options(settings)
+    # 按标的取持仓参数：观察清单不止一个标的时，全局那套"浮亏 20%"只属于主标的
+    portfolio_opts = config.portfolio_options(settings, instrument.key)
 
     # ① 数据（缓存时长与回溯根数来自配置，而不是写死在常量里）
     bars, meta = data_provider.fetch_daily_bars(
@@ -106,7 +107,11 @@ def build_report(
 
     # ⑥ 圆桌与计划（计划接收圆桌结论，避免"五方观点只是文字展示"）
     opinions = roundtable.build_roundtable(
-        ind, wyckoff_view, position, instrument_name=instrument.name
+        ind,
+        wyckoff_view,
+        position,
+        instrument_name=instrument.name,
+        instrument_market=instrument.market,
     )
     plan_view = plan.build_plan(
         ind,
@@ -115,6 +120,7 @@ def build_report(
         instrument_name=instrument.name,
         opinions=opinions,
         quality_level=health.level,     # 数据存疑 → 建议置信度降级
+        instrument_market=instrument.market,
     )
     headline = plan.build_headline(ind, wyckoff_view, position, plan_view)
 
